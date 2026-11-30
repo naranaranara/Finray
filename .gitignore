@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+*.npy
+*.npz
+*.h5
+*.log
+*.jsonl
+/data/
+/runs/finray_energy_training/[AB]_s*/
+/runs/finray_energy_training/floor_structure_check/
+/runs/finray_energy_training/figures/
+/runs/finray_lift_decomposition/output_s*/
+/runs/finray_lift_decomposition_long/output_s*/
