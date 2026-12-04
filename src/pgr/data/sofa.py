@@ -13,7 +13,7 @@ import warnings
 import numpy as np
 import torch
 
-from pgr.data.contracts import ProblemSpec, StepCondition, Targets, Normalization
+from pgr.data.contracts import ProblemSpec, StepCondition, Targets
 from pgr.data.grip_rotation import GripRotationState
 from pgr.data.trajectory import Trajectory
 
@@ -167,7 +167,7 @@ def read_manifest(folder):
 
 
 def load_case(folder, record, device='cpu', *, candidate_radius=.02, pgr_radius=.005, world_radius=.005,
-              cache_references_on_cpu=False, physics_inputs=False):
+              cache_references_on_cpu=False):
     folder = local_path(folder)
     if record['directory'] != f"cases/{record['condition_id']}":
         raise ValueError('Invalid case directory')
@@ -178,11 +178,11 @@ def load_case(folder, record, device='cpu', *, candidate_radius=.02, pgr_radius=
     if raw.record != record:
         raise ValueError('Case record differs from dataset manifest')
     return surface_trajectory(raw, device, candidate_radius, pgr_radius, world_radius,
-                              cache_references_on_cpu, physics_inputs)
+                              cache_references_on_cpu)
 
 
 def surface_trajectory(raw, device, candidate_radius, pgr_radius, world_radius,
-                       cache_references_on_cpu=False, physics_inputs=False):
+                       cache_references_on_cpu=False):
     record, path = raw.record, raw.folder
     g = raw.geometry
     tensor = lambda a, dtype=torch.float32: torch.as_tensor(np.array(a, copy=True), device=device, dtype=dtype)
@@ -193,14 +193,6 @@ def surface_trajectory(raw, device, candidate_radius, pgr_radius, world_radius,
                                                directed_pairs=[(0, 2), (1, 2)],
                                                candidate_radius=candidate_radius, pgr_radius=pgr_radius))
     problem.validate()
-    if physics_inputs:
-        config = json.loads((path/'source_metadata/common_config.json').read_text(encoding='utf8'))
-        material = config['effective_sofa_model']
-        if config['sphere_inertia'] != 'isotropic sphere, I = (2/5) m r^2':
-            raise ValueError('Unsupported sphere inertia convention')
-        problem.contact_context['material'] = tensor([
-            material['young_pa']/1e6, material['poisson'], config['material_density_kg_m3']/1000,
-            material['effective_response_mu']['fingers'], material['effective_response_mu']['floor']])
     fixed = tensor(g['fixed_mask'], torch.bool)
     mask = torch.ones(len(problem.X), device=device, dtype=torch.bool)
     zero = torch.zeros_like(problem.X)
@@ -257,78 +249,6 @@ def verify_files(folder, manifest, ids):
                 warnings.warn(f'Local SOFA content seal matched on reread: {cid}/{name}', RuntimeWarning, stacklevel=2)
             count += 1
     return dict(verified_cases=list(ids), verified_files=count)
-
-
-def normalization_from_train(trajectories, *, measure_finger_residual=False):
-    if not trajectories or any(t.metadata['split'] != 'train' for t in trajectories):
-        raise ValueError('Only selected train trajectories may contribute statistics')
-    count, mean, m2 = 0, np.zeros(6), np.zeros(6)
-    residual_sum, residual_count = 0., 0
-    graphs = []
-    for trajectory in trajectories:
-        raw = trajectory.metadata['arrays']
-        dt = float(raw.record['dt_s'])
-        if measure_finger_residual:
-            free = (~raw.geometry['fixed_mask']) & (raw.geometry['body_id'] != 2)[:, None]
-        previous = previous_v = None
-        values = np.empty((6, len(trajectory.problem.X)), dtype=np.float64)
-        for index in range(raw.frames):
-            if index:
-                q = raw.positions(index)
-                v = (q-previous)/dt
-            else:
-                q, v = raw.state_arrays(0)
-            if measure_finger_residual and index:
-                residual = (q - (previous + dt*previous_v))[free].astype(np.float64)
-                residual_sum += np.square(residual).sum()
-                residual_count += residual.size
-            previous, previous_v = q, v
-            values[:3], values[3:] = q.T, v.T
-            size, average = len(q), values.mean(axis=1)
-            values -= average[:, None]
-            centered = np.einsum('ij,ij->i', values, values)
-            delta = average-mean
-            total = count+size
-            m2 += centered+delta**2*(count*size/total)
-            mean += delta*(size/total)
-            count = total
-        graphs.append(np.asarray(raw.arrays['controls'], dtype=np.float32).astype(np.float64))
-    # The three acceleration channels in this adapter are identically zero.
-    mean = np.r_[mean, np.zeros(3)]
-    std = np.r_[np.sqrt(np.maximum(m2/count, 0)), np.zeros(3)]
-    graph = np.concatenate(graphs)
-    gm, gs = graph.mean(0), graph.std(0)
-    constant, graph_constant = std < 1e-8, gs < 1e-8
-    std[constant], gs[graph_constant] = 1., 1.
-    values = [mean, std, np.zeros(3), np.ones(3), gm, gs]
-    normalization = Normalization([torch.tensor(x, dtype=torch.float32) for x in values], SCHEMA).validate()
-    audit = dict(train_ids=[t.problem.simulation_id for t in trajectories],
-                 state_samples=count, graph_samples=len(graph),
-                 constant_state_channels=np.flatnonzero(constant).tolist(),
-                 constant_graph_channels=np.flatnonzero(graph_constant).tolist(),
-                 statistics='streamed population mean/std from selected train labels only')
-    if measure_finger_residual:
-        if not residual_count:
-            raise ValueError('No free finger transitions for residual statistics')
-        audit['finger_residual_rms'] = float(np.sqrt(residual_sum/residual_count))
-    return normalization, audit
-
-
-def load_dataset(folder, device='cpu', train_ids=None, verify=True, *, cache_train_references_on_cpu=False, **geometry):
-    folder = local_path(folder)
-    manifest = read_manifest(folder)
-    ids = list(manifest['split']['train'] if train_ids is None else train_ids)
-    if not ids or len(set(ids)) != len(ids) or not set(ids) <= set(manifest['split']['train']):
-        raise ValueError('Select unique available training condition IDs')
-    records = {r['condition_id']: r for r in manifest['cases']}
-    valid_ids = manifest['split']['validation']
-    integrity = verify_files(folder, manifest, ids+valid_ids) if verify else {'verified_files': 0}
-    data = {key: [load_case(folder, records[cid], device, **geometry,
-                            cache_references_on_cpu=key == 'train' and cache_train_references_on_cpu)
-                  for cid in selection]
-            for key, selection in [('train', ids), ('valid', valid_ids)]}
-    norm, audit = normalization_from_train(data['train'])
-    return data, norm.to(device), manifest, dict(**audit, integrity=integrity)
 
 
 def inputs(problem, state, condition, normalization):

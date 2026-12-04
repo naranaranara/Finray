@@ -72,7 +72,6 @@ def model_for(config, norm):
     model.input_norm = LiftFiLM(model.input_norm, width)
     model.node_norms = nn.ModuleList(LiftFiLM(norm_layer, width) for norm_layer in model.node_norms)
     model.to(norm.values[0].device)
-    model.checkpoint_processors = False  # Same arithmetic; avoids rematerializing the six rounds.
     model.model_config["matched_lift_film"] = True
     return model
 
@@ -176,7 +175,7 @@ class MatchedQueries(DirectQueries):
     def __init__(self, case, row, norm):
         super().__init__(case.problem, case.initial, case.conditions)
         self.sphere = (self.problem.body_id == 2).nonzero(as_tuple=True)[0]
-        self.world, _ = build_contact_edges(
+        self.world = build_contact_edges(
             self.initial.q, self.problem.body_id, self.problem.world_radius, max_neighbors=32
         )
         self.node, _, self.reference, _, self.scale = inputs(

@@ -1,6 +1,5 @@
-"""Independent simulation trajectories and explicit device transfer."""
-from dataclasses import dataclass, fields
-import torch
+"""Simulation trajectory and frame-count checks."""
+from dataclasses import dataclass
 from pgr.data.contracts import ProblemSpec, State
 
 
@@ -34,22 +33,3 @@ class Trajectory:
                 "Unlabeled conditions cannot contain intermediate FE states or caches"
             )
         return self
-
-
-def to_device(value, device, dtype=torch.float32):
-    if torch.is_tensor(value):
-        return value.to(
-            device=device, dtype=dtype if value.is_floating_point() else value.dtype
-        )
-    if isinstance(value, list):
-        return [to_device(x, device, dtype) for x in value]
-    if isinstance(value, tuple):
-        return tuple(to_device(x, device, dtype) for x in value)
-    if isinstance(value, dict):
-        return {k: to_device(v, device, dtype) for k, v in value.items()}
-    if hasattr(value, "__dataclass_fields__"):
-        return type(value)(
-            **{f.name: to_device(getattr(value, f.name), device, dtype) for f in fields(value)}
-        )
-    return value
-

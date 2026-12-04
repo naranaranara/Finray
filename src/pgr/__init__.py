@@ -1,1 +1,1 @@
-"""Direct displacement prediction; physics imports are training-only."""
+"""PGR data, network, and position supervision for the Fin Ray model."""

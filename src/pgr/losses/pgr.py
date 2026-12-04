@@ -10,16 +10,10 @@ def offset_shell_score(
     gap: torch.Tensor,
     active_radius: torch.Tensor,
     valid: torch.Tensor,
-    mode: str = "smoothstep",
     eps: float = EPS,
 ) -> torch.Tensor:
-    if mode == "linear":
-        score = (1.0 - gap / active_radius.clamp_min(eps)).clamp(0.0, 1.0)
-    elif mode == "smoothstep":
-        s = (gap / (active_radius + eps)).clamp(0.0, 1.0)
-        score = 1.0 - 3.0 * s.square() + 2.0 * s.square() * s
-    else:
-        raise ValueError(f"Unsupported offset-shell score: {mode}")
+    s = (gap / (active_radius + eps)).clamp(0.0, 1.0)
+    score = 1.0 - 3.0 * s.square() + 2.0 * s.square() * s
     return torch.where(valid, score, torch.zeros_like(score)).detach()
 
 
@@ -60,7 +54,6 @@ def prepare_pgr_loss(
     pair_active_radius: torch.Tensor,
     pair_valid: torch.Tensor,
     lambda_prg: float,
-    score_mode: str = "smoothstep",
     eps: float = EPS,
 ) -> PGRSupervision:
     """Prepare the fixed target and active pairs for repeated predictions."""
@@ -97,7 +90,7 @@ def prepare_pgr_loss(
         & support_ok.all(dim=-1)
     )
     unit_normal = (normal / normal_norm.clamp_min(eps)).detach()
-    score = offset_shell_score(gap, radius, valid, mode=score_mode, eps=eps)
+    score = offset_shell_score(gap, radius, valid, eps=eps)
     active = valid & (score > 0)
     valid_count = valid.float().sum().clamp_min(1.0)
     active_fraction = (active.float().sum() / valid_count).detach()
@@ -194,32 +187,3 @@ def prepared_pgr_loss(
         }
     )
     return loss, metrics
-
-
-def pair_relative_prg_loss(
-    *,
-    pred_position: torch.Tensor,
-    target_position: torch.Tensor,
-    current_position: torch.Tensor,
-    position_std: torch.Tensor,
-    node_mask: torch.Tensor,
-    pair_opponent_offset: torch.Tensor,
-    pair_weight: torch.Tensor,
-    pair_gap: torch.Tensor,
-    pair_normal: torch.Tensor,
-    pair_active_radius: torch.Tensor,
-    pair_valid: torch.Tensor,
-    lambda_prg: float,
-    closing_weight: float,
-    score_mode: str = "smoothstep",
-    eps: float = EPS,
-) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Coordinate MSE plus pair-gap and one-sided excess-closing terms."""
-    supervision = prepare_pgr_loss(
-        position_like=pred_position, target_position=target_position,
-        current_position=current_position, position_std=position_std, node_mask=node_mask,
-        pair_opponent_offset=pair_opponent_offset, pair_weight=pair_weight,
-        pair_gap=pair_gap, pair_normal=pair_normal, pair_active_radius=pair_active_radius,
-        pair_valid=pair_valid, lambda_prg=lambda_prg, score_mode=score_mode, eps=eps,
-    )
-    return prepared_pgr_loss(pred_position, supervision, lambda_prg, closing_weight, eps)

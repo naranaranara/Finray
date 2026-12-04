@@ -130,7 +130,7 @@ class FullQueries(base.MatchedQueries):
         prior = self.sphere_priors.get(dt)
         if prior is None:
             with torch.no_grad():
-                prior = _sphere_residual_prior(self.problem, self.initial, self.sphere, dt, frame_zero=True)
+                prior = _sphere_residual_prior(self.problem, self.initial, self.sphere, dt)
             self.sphere_priors[dt] = prior
         sphere, rotation = _apply_sphere_residual(prior, pose, self.scale, self.initial.q.dtype)
         if self.offset[index]:

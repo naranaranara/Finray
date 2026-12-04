@@ -162,7 +162,7 @@ class Processor(MessagePassing):
 
 
 class GNN(torch.nn.Module):
-    def __init__(self, NetArchParam, TrainStats, CollRadius):
+    def __init__(self, NetArchParam):
         super().__init__()
         assert len(NetArchParam) == 28
         NodalFeatDim = NetArchParam[0]
@@ -193,11 +193,6 @@ class GNN(torch.nn.Module):
         MLP_Phi_Width_WldSp = NetArchParam[25]
         MLP_Phi_Depth_WldSp = NetArchParam[26]
         MessageDim_WldSp = NetArchParam[27]
-        self.NetArchParam = NetArchParam
-        self.TrainStats = TrainStats
-        self.NumOutputs = NumOutputs
-        self.MsgPassRounds = MsgPassRounds
-        self.CollisionRadius = CollRadius
         self.encode_nodal = SimpleMLP(
             NodalFeatDim, MLP_NodalEnc_Width, MLP_NodalEnc_Depth, NodalEmbedDim
         )
@@ -237,52 +232,3 @@ class GNN(torch.nn.Module):
                 for i in range(NumOutputs)
             ]
         )
-        (
-            self.TotalParameters,
-            self.TotalTrainableParameters,
-        ) = self.CountNumberOfTrainableParameters()
-
-    def forward_features(self, x, edge_index, graph_level, edge_index_WS):
-        """Return the conditioned node features shared by the prediction heads."""
-        disp_ji = x[edge_index[0, :], 0:3] - x[edge_index[1, :], 0:3]
-        dist_ji = torch.linalg.vector_norm(disp_ji, ord=2, dim=1, keepdim=True)
-        edge_feature_ji = torch.cat((disp_ji, dist_ji), dim=1)
-        edge_feature_ij = torch.cat((torch.mul(-1, disp_ji), dist_ji), dim=1)
-        disp_ji_WS = x[edge_index_WS[0, :], 0:3] - x[edge_index_WS[1, :], 0:3]
-        dist_ji_WS = torch.linalg.vector_norm(disp_ji_WS, ord=2, dim=1, keepdim=True)
-        edge_feature_ji_WS = torch.cat((disp_ji_WS, dist_ji_WS), dim=1)
-        edge_feature_ij_WS = torch.cat((torch.mul(-1, disp_ji_WS), dist_ji_WS), dim=1)
-        x = self.encode_nodal(x)
-        edge_feature_ji = self.encode_edge(edge_feature_ji)
-        edge_feature_ij = self.encode_edge(edge_feature_ij)
-        edge_feature_ji_WS = self.encode_edge_WS(edge_feature_ji_WS)
-        edge_feature_ij_WS = self.encode_edge_WS(edge_feature_ij_WS)
-        graph_level_enc = self.encode_graph_level(graph_level)
-        for MsgPassIteration in range(self.MsgPassRounds):
-            (
-                x,
-                edge_feature_ij,
-                edge_feature_ji,
-                edge_feature_ij_WS,
-                edge_feature_ji_WS,
-            ) = self.processors[MsgPassIteration](
-                x=x,
-                edge_index=edge_index,
-                edge_feature_ji=edge_feature_ji,
-                edge_feature_ij=edge_feature_ij,
-                edge_index_WrldSp=edge_index_WS,
-                edge_feature_ji_WrldSp=edge_feature_ji_WS,
-                edge_feature_ij_WrldSp=edge_feature_ij_WS,
-            )
-        return torch.mul(x, graph_level_enc)
-
-    def forward(self, x, edge_index, graph_level, edge_index_WS):
-        x = self.forward_features(x, edge_index, graph_level, edge_index_WS)
-        return torch.cat((self.decoders[0](x), self.decoders[1](x), self.decoders[2](x)), 1)
-
-    def CountNumberOfTrainableParameters(self):
-        TotalParameters = sum((p.numel() for p in self.parameters()))
-        TotalTrainableParameters = sum(
-            (p.numel() for p in self.parameters() if p.requires_grad)
-        )
-        return (TotalParameters, TotalTrainableParameters)

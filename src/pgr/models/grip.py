@@ -4,7 +4,6 @@ Parameter names/order and the original GNN arithmetic are unchanged.
 """
 import math
 import torch
-from torch.utils.checkpoint import checkpoint
 from pgr.models.baseline import GNN, SimpleMLP
 from pgr.data.grip import NODE_DIM, EDGE_DIM
 
@@ -30,13 +29,9 @@ def spatial_pool_geometry(x, world, reference, mask, dtype):
     return offset, support
 
 
-def spatial_contact_features(h, x, world, reference, mask):
+def spatial_contact_features(h, reference, mask):
     obj = h[mask]
-    fixed_pool = reference.get('fixed_object_pool')
-    if fixed_pool is None:
-        offset, support = spatial_pool_geometry(x, world, reference, mask, h.dtype)
-    else:
-        _, offset, support = fixed_pool
+    _, offset, support = reference['fixed_object_pool']
     moment = (offset.T @ obj / len(obj)).reshape(-1)
     parts = [moment]
     for weight, count in support:
@@ -54,13 +49,13 @@ def mesh_geometry(x, edge_index):
 
 
 class GripGNN(GNN):
-    def __init__(self, architecture, normalization, output_init_gain=.1,
+    def __init__(self, architecture, output_init_gain=.1,
                  pose_init_gain=.01):
         if not math.isfinite(pose_init_gain) or not 0 < pose_init_gain <= 1:
             raise ValueError('Positive finite pose initialization gain required')
         if not math.isfinite(output_init_gain) or not 0 < output_init_gain <= 1:
             raise ValueError('GRIP output initialization gain must be in (0,1]')
-        super().__init__(architecture, normalization, 0.)
+        super().__init__(architecture)
         width = architecture[2]
         self.input_norm = torch.nn.LayerNorm(width)
         self.node_norms = torch.nn.ModuleList(
@@ -84,93 +79,43 @@ class GripGNN(GNN):
             self.object_pose.lin_last.bias.zero_()
         self.pool_projection = torch.nn.Linear(11*width+2, width, bias=False)
         torch.nn.init.zeros_(self.pool_projection.weight)
-        # Execution-only choice: no parameters, checkpoint schema or math changes.
-        self.checkpoint_processors = True
-        # Opt-in E experiment; no extra parameters or change to initialization.
-        self.spatial_translation = False
-        self.early_film = None
-        self.rigid_decoder_conditioned = False
-        self.world_gap_conditioned = False
-        self.world_gap_local = False
-        self.world_face_kinematics = False
 
     def forward(self, x, edge_index, graph_level, world, reference):
-        fixed_mesh = reference.get('fixed_mesh_inputs')
-        mesh_ji, mesh_ij = mesh_geometry(x, edge_index) if fixed_mesh is None else fixed_mesh
+        mesh_ji, mesh_ij = reference['fixed_mesh_inputs']
         mesh_ji = self.encode_edge(mesh_ji)
         mesh_ij = self.encode_edge(mesh_ij)
         mesh_ji = mesh_ji + self.encode_reference_edge(reference['mesh_ji'])
         mesh_ij = mesh_ij + self.encode_reference_edge(reference['mesh_ij'])
         relative = x[world[0], :3] - x[world[1], :3]
         distance = torch.linalg.vector_norm(relative, dim=1, keepdim=True)
-        world_context = distance
-        if self.world_gap_conditioned or self.world_face_kinematics:
-            role = reference['node'][:, :3].argmax(1)
-            a, b = role[world[0]], role[world[1]]
-            sphere_edge = (a == 2) ^ (b == 2)
-            if self.world_face_kinematics:
-                finger = torch.where(a == 2, world[1], world[0])
-                features = reference['world_face_kinematics'][finger]
-            elif self.world_gap_local:
-                finger = torch.where(a == 2, world[1], world[0])
-                features = reference['world_nominal_gaps'][finger, None]
-            else:
-                finger = torch.minimum(a, b).clamp_max(1)
-                features = reference['world_nominal_gaps'][finger, None]
-            # The nominal clearance belongs to the pair, independent of direction.
-            features = torch.where(sphere_edge[:, None], features, 0.)
-            world_context = torch.cat((distance, features), 1)
-        world_ji = self.encode_edge_WS(torch.cat((relative, world_context), 1))
-        world_ij = self.encode_edge_WS(torch.cat((-relative, world_context), 1))
+        world_ji = self.encode_edge_WS(torch.cat((relative, distance), 1))
+        world_ij = self.encode_edge_WS(torch.cat((-relative, distance), 1))
         h = self.encode_nodal(x)
         graph = self.encode_graph_level(graph_level)
         h = h + self.encode_reference_node(reference['node'])
-        if 'contact_physics' in reference:
-            h = h + self.encode_physics(reference['contact_physics'])
         h = h + self.condition_projections[0](graph)
         h = self.input_norm(h)
         for i, (processor, norm) in enumerate(zip(self.processors, self.node_norms)):
             previous = h
             conditioned = h + self.condition_projections[i+1](graph)
-            if i == 0 and self.early_film is not None:
-                # These normalized graph channels are shared by all nodes.
-                # Time, commanded left/right closing z, sphere radius and mass.
-                scale, shift = self.early_film(graph_level[:1, (1, 11, 14, 18, 19)]).chunk(2, dim=1)
-                conditioned = conditioned * (1. + scale) + shift
-            process = processor
-            if self.checkpoint_processors and torch.is_grad_enabled():
-                # Bind the module itself (not a loop-variable closure) for backward.
-                def process(*args, _processor=processor, **kwargs):
-                    return checkpoint(_processor, *args, use_reentrant=False, **kwargs)
-            h, mesh_ij, mesh_ji, world_ij, world_ji = process(
+            h, mesh_ij, mesh_ji, world_ij, world_ji = processor(
                 x=conditioned, edge_index=edge_index, edge_feature_ji=mesh_ji,
                 edge_feature_ij=mesh_ij, edge_index_WrldSp=world,
                 edge_feature_ji_WrldSp=world_ji, edge_feature_ij_WrldSp=world_ij)
             h = norm(previous + h)
         h = h * graph
         output = torch.cat([decoder(h) for decoder in self.decoders], 1)
-        fixed_pool = reference.get('fixed_object_pool')
-        if fixed_pool is None:
-            mask = reference['node'][:, 2] == 1
-            if int(mask.sum()) < 3:
-                raise ValueError('Rigid bottle requires at least three reference nodes')
-        else:
-            mask = fixed_pool[0]
-        pose = self.read_object_pose(h, x, world, reference, mask)
+        mask = reference['fixed_object_pool'][0]
+        pose = self.read_object_pose(h, reference, mask)
         return output, pose
 
-    def pool_object(self, h, x, world, reference, mask):
-        context = spatial_contact_features(h, x, world, reference, mask)
+    def pool_object(self, h, reference, mask):
+        context = spatial_contact_features(h, reference, mask)
         return h[mask].mean(0, keepdim=True) + self.pool_projection(context)
 
-    def read_object_pose(self, h, x, world, reference, mask):
+    def read_object_pose(self, h, reference, mask):
         mean = h[mask].mean(0, keepdim=True)
-        spatial = self.pool_object(h, x, world, reference, mask)
-        linear = spatial if self.spatial_translation else mean
-        if self.rigid_decoder_conditioned:
-            context = reference["rigid_decoder_condition"].reshape(1, 3)
-            linear = torch.cat((linear, context), dim=1)
-            spatial = torch.cat((spatial, context), dim=1)
-        translation = self.object_pose(linear)[0, :3]
+        spatial = self.pool_object(h, reference, mask)
+        translation = self.object_pose(mean)[0, :3]
         rotation = self.object_pose(spatial)[0, 3:]
         return torch.cat((translation, rotation))
