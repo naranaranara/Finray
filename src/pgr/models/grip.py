@@ -9,31 +9,48 @@ from pgr.models.baseline import GNN, SimpleMLP
 from pgr.data.grip import NODE_DIM, EDGE_DIM
 
 
-def spatial_contact_features(h, x, world, reference, mask):
+def spatial_pool_geometry(x, world, reference, mask, dtype):
     role = reference['node'][:, :3].argmax(1)
-    obj = h[mask]
     fixed = reference['node'][mask, 3:6]
     radius = (fixed-fixed.mean(0)).square().sum(1).mean().sqrt()
     if not torch.isfinite(radius) or radius <= 0:
         raise ValueError('Positive finite fixed object radius required for pooling')
     current = x[mask, :3]
     offset = (current-current.mean(0)) / radius
-    moment = (offset.T @ obj / len(obj)).reshape(-1)
-    parts = [moment]
     # Union of object endpoints: neither bidirectional nor duplicate edges
     # increase a node's weight. Empty neighborhoods have explicit zero occupancy.
+    support = []
     for side in (0, 1):
-        connected = torch.zeros(len(h), device=h.device, dtype=torch.bool)
+        connected = torch.zeros(len(x), device=x.device, dtype=torch.bool)
         for source, target in ((world[0], world[1]), (world[1], world[0])):
             eligible = mask[source] & (role[target] == side)
             connected[source[eligible]] = True
-        weight = connected[mask].to(h.dtype)
-        count = weight.sum()
+        weight = connected[mask].to(dtype)
+        support.append((weight, weight.sum()))
+    return offset, support
+
+
+def spatial_contact_features(h, x, world, reference, mask):
+    obj = h[mask]
+    fixed_pool = reference.get('fixed_object_pool')
+    if fixed_pool is None:
+        offset, support = spatial_pool_geometry(x, world, reference, mask, h.dtype)
+    else:
+        _, offset, support = fixed_pool
+    moment = (offset.T @ obj / len(obj)).reshape(-1)
+    parts = [moment]
+    for weight, count in support:
         weighted = obj * weight[:, None]
         mean = weighted.sum(0) / count.clamp_min(1)
         spatial = (offset.T @ weighted / count.clamp_min(1)).reshape(-1)
         parts.extend((mean, spatial, (count / len(obj)).reshape(1)))
     return torch.cat(parts).unsqueeze(0)
+
+
+def mesh_geometry(x, edge_index):
+    relative = x[edge_index[0], :3] - x[edge_index[1], :3]
+    distance = torch.linalg.vector_norm(relative, dim=1, keepdim=True)
+    return torch.cat((relative, distance), 1), torch.cat((-relative, distance), 1)
 
 
 class GripGNN(GNN):
@@ -78,10 +95,10 @@ class GripGNN(GNN):
         self.world_face_kinematics = False
 
     def forward(self, x, edge_index, graph_level, world, reference):
-        relative = x[edge_index[0], :3] - x[edge_index[1], :3]
-        distance = torch.linalg.vector_norm(relative, dim=1, keepdim=True)
-        mesh_ji = self.encode_edge(torch.cat((relative, distance), 1))
-        mesh_ij = self.encode_edge(torch.cat((-relative, distance), 1))
+        fixed_mesh = reference.get('fixed_mesh_inputs')
+        mesh_ji, mesh_ij = mesh_geometry(x, edge_index) if fixed_mesh is None else fixed_mesh
+        mesh_ji = self.encode_edge(mesh_ji)
+        mesh_ij = self.encode_edge(mesh_ij)
         mesh_ji = mesh_ji + self.encode_reference_edge(reference['mesh_ji'])
         mesh_ij = mesh_ij + self.encode_reference_edge(reference['mesh_ij'])
         relative = x[world[0], :3] - x[world[1], :3]
@@ -132,9 +149,13 @@ class GripGNN(GNN):
             h = norm(previous + h)
         h = h * graph
         output = torch.cat([decoder(h) for decoder in self.decoders], 1)
-        mask = reference['node'][:, 2] == 1
-        if int(mask.sum()) < 3:
-            raise ValueError('Rigid bottle requires at least three reference nodes')
+        fixed_pool = reference.get('fixed_object_pool')
+        if fixed_pool is None:
+            mask = reference['node'][:, 2] == 1
+            if int(mask.sum()) < 3:
+                raise ValueError('Rigid bottle requires at least three reference nodes')
+        else:
+            mask = fixed_pool[0]
         pose = self.read_object_pose(h, x, world, reference, mask)
         return output, pose
 

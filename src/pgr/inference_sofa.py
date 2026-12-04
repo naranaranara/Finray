@@ -10,6 +10,11 @@ from pgr.geometry.grip import build_contact_edges
 
 def _sphere_residual_step(problem, state, condition, pose, scale, sphere_nodes):
     """Extrapolate physical center and world rotation, then apply the learned residual."""
+    prior = _sphere_residual_prior(problem, state, sphere_nodes, condition.dt, condition.graph_features[0] == 0)
+    return _apply_sphere_residual(prior, pose, scale, state.q.dtype)
+
+
+def _sphere_residual_prior(problem, state, sphere_nodes, dt, frame_zero):
     fixed = problem.X.index_select(0, sphere_nodes).double()
     points = state.q.index_select(0, sphere_nodes).double()
     velocity = state.velocity.index_select(0, sphere_nodes).double()
@@ -20,8 +25,7 @@ def _sphere_residual_step(problem, state, condition, pose, scale, sphere_nodes):
     offset = centroid - origin
     mean_point, mean_velocity = points.mean(0), velocity.mean(0)
     center = mean_point - current @ offset
-    dt = condition.dt
-    if condition.graph_features[0] == 0:
+    if frame_zero:
         # Frame zero supplies instantaneous nodal velocities v + omega x r.
         lever = points - mean_point
         inertia = torch.eye(3, device=points.device, dtype=points.dtype)*lever.square().sum() - lever.T @ lever
@@ -34,9 +38,14 @@ def _sphere_residual_step(problem, state, condition, pose, scale, sphere_nodes):
         increment = cloud_rotation(previous_points, points)
         previous = increment.T @ current
         center_step = dt * mean_velocity - (current-previous) @ offset
+    return fixed - origin, increment, current, center + center_step
+
+
+def _apply_sphere_residual(prior, pose, scale, dtype):
+    relative, increment, current, center = prior
     rotation = rotation_from_vector(pose[3:].double()) @ increment @ current
-    next_center = center + center_step + pose[:3].double() * scale
-    return ((fixed-origin) @ rotation.T + next_center).to(state.q.dtype), rotation
+    next_center = center + pose[:3].double() * scale
+    return (relative @ rotation.T + next_center).to(dtype), rotation
 
 
 def predict_step(model, problem, state, condition, normalization, timing=None):

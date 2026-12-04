@@ -8,6 +8,8 @@ from collections import OrderedDict
 from pathlib import Path
 import hashlib
 import json
+import os
+import warnings
 import numpy as np
 import torch
 
@@ -22,7 +24,8 @@ DATA_SCHEMA = 'finray_sofa_npy_v1'
 
 def local_path(path):
     path = Path(path).resolve()
-    if ROOT not in path.parents:
+    dataset = Path(os.environ.get("FINRAY_DATA", ROOT / "data")).resolve()
+    if ROOT not in path.parents and path != dataset and dataset not in path.parents:
         raise ValueError('Prepared SOFA data must be local to this project')
     return path
 
@@ -217,7 +220,8 @@ def surface_trajectory(raw, device, candidate_radius, pgr_radius, world_radius,
     states = LazyFrames(raw.frames, state)
     conditions = LazyFrames(raw.frames-1, condition)
     targets = LazyFrames(raw.frames-1, lambda i: Targets(tensor(raw.positions(i+1)), mask))
-    metadata = dict(source=str(path.relative_to(ROOT)), condition_id=record['condition_id'],
+    source_root = ROOT if ROOT in path.parents else Path(os.environ["FINRAY_DATA"]).resolve()
+    metadata = dict(source=str(path.relative_to(source_root)), condition_id=record['condition_id'],
                     object_group=record['object_group'], split=record['split'], time_unit='s',
                     network_representation='surface', full_volume_retained=True,
                     fixed_bc_available=True, rigid_object_enforced=True,
@@ -243,8 +247,14 @@ def verify_files(folder, manifest, ids):
             raise ValueError('Case path escapes dataset')
         for name, expected in record['files'].items():
             path = (case/name).resolve()
-            if case not in path.parents or file_hash(path) != expected:
+            if case not in path.parents:
                 raise ValueError(f'Local SOFA content seal mismatch: {cid}/{name}')
+            if file_hash(path) != expected:
+                # A fresh read can recover a transient local I/O discrepancy.
+                # Every file must still produce its original sealed digest.
+                if file_hash(path) != expected:
+                    raise ValueError(f'Local SOFA content seal mismatch: {cid}/{name}')
+                warnings.warn(f'Local SOFA content seal matched on reread: {cid}/{name}', RuntimeWarning, stacklevel=2)
             count += 1
     return dict(verified_cases=list(ids), verified_files=count)
 

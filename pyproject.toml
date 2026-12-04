@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pgr-f"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.1", "torch-geometric>=2.2", "numpy", "scipy"]
+dependencies = ["torch>=2.1", "torch-geometric>=2.2", "numpy", "scipy", "h5py", "threadpoolctl"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

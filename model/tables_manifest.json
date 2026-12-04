@@ -1,0 +1,18 @@
+{
+  "left": {
+    "sha256": "34b347ad1b718d03a4553ace30ee813b19207fde4a8652a08fbfd5603f2ac998",
+    "quadratic_sha256": "defb5ae3ce88ac17883659609850e493855fe435e8af61bbbb3002de0c00b4b8",
+    "G_shape": [
+      20364,
+      20364
+    ]
+  },
+  "right": {
+    "sha256": "087fd79de711d7d2ef98e672c60b75789889bb1ec59eb10bbe7a50edfd2a4b97",
+    "quadratic_sha256": "e2133b8449305fea331816969a6b1fab6d6fa477655a1b452c01bcedd995b4f7",
+    "G_shape": [
+      20364,
+      20364
+    ]
+  }
+}

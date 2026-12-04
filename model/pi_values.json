@@ -1,0 +1,783 @@
+{
+  "formula": "Freeze the friction margin Pi for every source case from KNOWN inputs only.\n\nNever reads case.json, outcome files, trajectories, forces or events. Inputs: reference\nmesh/material/clamp, condition.csv (diameter, mass, mu), planned base command at 2.50 s,\ninitial sphere center, and the solver contact distance. Formula (fixed before training):\nlinear QR stiffness at the reference, Gaussian surface patch radius 2 mm around the nearest\npoint to the initial sphere center after rigid base translation, unit normal load,\ntwo fingers in series along the closing axis, effective radius r + contact_distance,\nPi = 2 mu F_n / (m g); gate = Pi >= 1.",
+  "patch_radius_m": 0.002,
+  "gravity_m_s2": 9.81,
+  "contact_distance_m": 5e-05,
+  "threshold": 1.0,
+  "outcome_files_read": 0,
+  "trajectory_files_read": 0,
+  "input_sha256": {
+    "d28_m075_c06/condition.csv": "cef2fdf021cea50232030b9c40149af2ec89d66d56a6ef3bde8a2e1a5b825bc4",
+    "d28_m075_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d28_m075_c06/reference.npz": "22cd89163f4334f3abeeb52fa82b0182d6e3bd580d13de4127b64c37971c8b62",
+    "d29_m100_c01/condition.csv": "044f503b5b5de6d2338fa7261e72d3b8ac3e6954f1f821fe3992c2605861d5a7",
+    "d29_m100_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c01/reference.npz": "768d729727c39d6cdafee62817deedc064779c47d780b97508971f91c6ce3b47",
+    "d29_m100_c02/condition.csv": "8e51fc9bcbbbed9a85bcb6a4b405e9385b3d9669b033b6cfc86ced494285a8ae",
+    "d29_m100_c02/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c02/reference.npz": "73b220d80cfc1a08acb5f5b91299e61d2fe0344a93a60b45f002fe6494b6ec93",
+    "d29_m100_c03/condition.csv": "a9737a964e7fe0a6032f036183a5b74b52de119e1724fac5b72f23c95a6fdcdb",
+    "d29_m100_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c03/reference.npz": "a6a3ff15781bb96ca666ba6e9900c05d919fdfca0c84105633aa1ad0b70a3483",
+    "d29_m100_c04/condition.csv": "90b793a27f80cbb9428bd5ccad99fc0657fc6115d0b92de84c0e193b6efedd07",
+    "d29_m100_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c04/reference.npz": "3a8edec1dd7de7c72703d5d1058e775b5ca5f9516c1b2d337658715a57221424",
+    "d29_m100_c06/condition.csv": "488eb35bce5e674e454f3321bbad5b1e6706dea9fadc7efc3e2b3f9d0b6bf522",
+    "d29_m100_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c06/reference.npz": "806246d4771361dc8903f0584f652e0f5f0ade92ac2c30a4b6e90c04aff50376",
+    "d29_m100_c09/condition.csv": "75334e0c309d7f0a862c8372104c26cb81a5c8bda2c7b2b76791b483d201e6e9",
+    "d29_m100_c09/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m100_c09/reference.npz": "a6a3ff15781bb96ca666ba6e9900c05d919fdfca0c84105633aa1ad0b70a3483",
+    "d29_m150_c06/condition.csv": "a792e721d86d221501473b15009d9ed350890719a8df03cc4457f3bf78d781c4",
+    "d29_m150_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m150_c06/reference.npz": "806246d4771361dc8903f0584f652e0f5f0ade92ac2c30a4b6e90c04aff50376",
+    "d30_m100_c01/condition.csv": "f0eb59bb203d81a707da5c20866facfa4d585080c9f06c1186e33d87be0bf270",
+    "d30_m100_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c01/reference.npz": "0a9eb2bab97fce2794cfc1a91ee0d9afba06221c23f92e3216af5de9fee82544",
+    "d30_m100_c02/condition.csv": "e4d81bd70d0d51ab565ce0696a2a18ea2f0425f0056043455426f1ae4fbde3fc",
+    "d30_m100_c02/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c02/reference.npz": "73a48e13cad5bc5510799311fd486c1ae6b09b1b08f7e67feeedb2a803966154",
+    "d30_m100_c03/condition.csv": "da8226eebf80d0416f31cc78b33139db0d066617af9ba7cfea9488dd0438e58c",
+    "d30_m100_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c03/reference.npz": "cc269cd63f3d6ecdf6da1549a4e5f40ca38506f21a44855a8f2549deee91da1d",
+    "d30_m100_c04/condition.csv": "8cc7cd16d901c4a3b08ad6972332f343e2a3adaa360100293f971f868373064d",
+    "d30_m100_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c04/reference.npz": "950f1fc35bdd9ee23ad48579c8cf054a52b107568a67678fc72d14fcd1325d4a",
+    "d30_m100_c06/condition.csv": "4945222a417040721462530018301498c6d07deb1645629942602e7b05aefadc",
+    "d30_m100_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c06/reference.npz": "21615c6cd796abab4d944e98c959ea9d277bda48611ad2d6bba2a0ff721ead37",
+    "d30_m100_c09/condition.csv": "f0a1edb356591cb8c791629c92a188b50dd47c28686a91286f0b6c23f10af2c1",
+    "d30_m100_c09/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d30_m100_c09/reference.npz": "cc269cd63f3d6ecdf6da1549a4e5f40ca38506f21a44855a8f2549deee91da1d",
+    "d31_m100_c01/condition.csv": "73756ed6708cd82d5dab0b62a284c046a397544b9afa17dd43d85ae51e65c5e8",
+    "d31_m100_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m100_c01/reference.npz": "ad04ce555e870e0154d4c2aed1139c8e6e08e8e9316bf970c3860ae83211211b",
+    "d31_m100_c02/condition.csv": "6ef57d73e2c523b12a6e4e05629a019982009c0ab7146f5c7d4f0cac8852cd16",
+    "d31_m100_c02/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m100_c02/reference.npz": "768372447ee617375a1c87ac8ed5a5aaa13c30c57294bc4059e1bb06a8bf4306",
+    "d31_m100_c03/condition.csv": "0a21ead881109f550880dae67e7b4d5671a67435559e0b2da2b90d34660771e4",
+    "d31_m100_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m100_c03/reference.npz": "50d01ae693837ac39fedb60a5c38942faf60bc6eb9321ea48767a8c3ccc3fabd",
+    "d31_m100_c04/condition.csv": "1928afad681c6158d74ed2f85c3e1554a340fc68b3b3dfa4f9b8604922c63c10",
+    "d31_m100_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m100_c04/reference.npz": "30a60bf291560d305a455bee820b7b61d507e3af6db43e594bc54b475a8be615",
+    "d31_m100_c06/condition.csv": "33a8377bb177dd2bf0aa430874259f2ea1f472b8b25514a6f9c0c9365cd14478",
+    "d31_m100_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m100_c06/reference.npz": "672ec70d5ffc8653639c0681e788320abb14e93695b4259f298437433887afff",
+    "d29_m075_c01/condition.csv": "d22ee90eb51958d258abb3f4e7d21ebe25e98c4a320fd14695a45c4dda2987ff",
+    "d29_m075_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m075_c01/reference.npz": "768d729727c39d6cdafee62817deedc064779c47d780b97508971f91c6ce3b47",
+    "d29_m075_c03/condition.csv": "cbc05dfc0b63df9705790afbd15598053f58c024043b367d94d86dc5349973a3",
+    "d29_m075_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m075_c03/reference.npz": "a6a3ff15781bb96ca666ba6e9900c05d919fdfca0c84105633aa1ad0b70a3483",
+    "d29_m075_c04/condition.csv": "cec31ca62f0700a791295cba76e6b9234019cf7c9a266b11add77b6d795d3717",
+    "d29_m075_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m075_c04/reference.npz": "3a8edec1dd7de7c72703d5d1058e775b5ca5f9516c1b2d337658715a57221424",
+    "d29_m075_c06/condition.csv": "d639f6933112dbbe415ce15577ff14c7a1645fb900c0e2b0e51d43f39129c79f",
+    "d29_m075_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d29_m075_c06/reference.npz": "806246d4771361dc8903f0584f652e0f5f0ade92ac2c30a4b6e90c04aff50376",
+    "d31_m150_c01/condition.csv": "21d75fd5918ffa646d5ed13b4e637675ca60334d0d08ad4ffe84fe389886fbb8",
+    "d31_m150_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m150_c01/reference.npz": "ad04ce555e870e0154d4c2aed1139c8e6e08e8e9316bf970c3860ae83211211b",
+    "d31_m150_c03/condition.csv": "b34179b862034d4f13124c8a145c4647aacf839ddf359806a0989a4e8bbc794f",
+    "d31_m150_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m150_c03/reference.npz": "50d01ae693837ac39fedb60a5c38942faf60bc6eb9321ea48767a8c3ccc3fabd",
+    "d31_m150_c04/condition.csv": "78165bcd5e01a93d936b75736345c59f60b960adcb456fa6ff897eb7d4f5749c",
+    "d31_m150_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m150_c04/reference.npz": "30a60bf291560d305a455bee820b7b61d507e3af6db43e594bc54b475a8be615",
+    "d31_m150_c06/condition.csv": "95491cbc30b0ad286006919923b975a469877be7c827493b6ac9ff7f682603ae",
+    "d31_m150_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m150_c06/reference.npz": "672ec70d5ffc8653639c0681e788320abb14e93695b4259f298437433887afff",
+    "d28_m150_c01/condition.csv": "88312dbc9ff38e3d78195ce6d560a075d3c3cc6291cc740a74284f28b817e318",
+    "d28_m150_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d28_m150_c01/reference.npz": "270b70dcdb604ac5bb7d52724aaed43d18919a8659d19ab54be750678b54e8c9",
+    "d28_m150_c03/condition.csv": "aa8d60791f23fc5fcf06a004b9dc32cf54242b376e3e86bffd656f7fea5132e6",
+    "d28_m150_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d28_m150_c03/reference.npz": "ac039694ca8ecc28ccb88f7fdbb49e41d9e3832b25beb0fcd2a74875a5d40a71",
+    "d28_m150_c04/condition.csv": "456b6272a1d7cff0a51df84e2aae20731cdca6487e3a8487fdd7206c0761eb6a",
+    "d28_m150_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d28_m150_c04/reference.npz": "e69a198c848d4dacbeca68eb491e1cfdc599c18f0c852df40dc6b135b4b03145",
+    "d28_m150_c06/condition.csv": "abfd4ec01d0315766d0cf18ba7eacf6a9e3e7ad59b576b45957993b5c438b1d9",
+    "d28_m150_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d28_m150_c06/reference.npz": "22cd89163f4334f3abeeb52fa82b0182d6e3bd580d13de4127b64c37971c8b62",
+    "d31_m075_c01/condition.csv": "390d5a17b62fa67c362df411719183273e15f95a15b8ad8a5d811dfbb3db6928",
+    "d31_m075_c01/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m075_c01/reference.npz": "ad04ce555e870e0154d4c2aed1139c8e6e08e8e9316bf970c3860ae83211211b",
+    "d31_m075_c03/condition.csv": "65b5203bcb5915f87a89232cc775883046df9912b7514cce02e5a19d1d7f6d08",
+    "d31_m075_c03/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m075_c03/reference.npz": "50d01ae693837ac39fedb60a5c38942faf60bc6eb9321ea48767a8c3ccc3fabd",
+    "d31_m075_c04/condition.csv": "e28c9b19474f6c5d23529345152a1c36142d4905e1e3f393eef4c6ba4f774492",
+    "d31_m075_c04/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m075_c04/reference.npz": "30a60bf291560d305a455bee820b7b61d507e3af6db43e594bc54b475a8be615",
+    "d31_m075_c06/condition.csv": "49c5c602a4494dc12b33b31a63cc5caa801561956404bb86183eb573d0dfc619",
+    "d31_m075_c06/common_config.json": "1798cab2bb0aedad98c48f9e02ceb0329cb0fc47ed2169bb624e814faca5be49",
+    "d31_m075_c06/reference.npz": "672ec70d5ffc8653639c0681e788320abb14e93695b4259f298437433887afff"
+  },
+  "rows": [
+    {
+      "case": "d28_m075_c06",
+      "split": "train",
+      "diameter_mm": 28.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199998860000342,
+      "normal_force_mN": 24.522159483150453,
+      "pi": 3.33294726240577,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.4999999430000168,
+        "compliance_mm_per_N": 33.04058439557118
+      },
+      "right": {
+        "interference_mm": 0.11999994300001746,
+        "compliance_mm_per_N": 33.022108293184914
+      }
+    },
+    {
+      "case": "d29_m100_c01",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": -0.1400000539999498,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.27499997300002404,
+        "compliance_mm_per_N": 33.0034256302507
+      },
+      "right": {
+        "interference_mm": -0.41500002699997385,
+        "compliance_mm_per_N": 32.99447948634104
+      }
+    },
+    {
+      "case": "d29_m100_c02",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.17999994600005098,
+      "normal_force_mN": 2.7273584772035253,
+      "pi": 0.27801819339485473,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.47499997300002456,
+        "compliance_mm_per_N": 33.003425630942566
+      },
+      "right": {
+        "interference_mm": -0.2950000269999736,
+        "compliance_mm_per_N": 32.99447948661737
+      }
+    },
+    {
+      "case": "d29_m100_c03",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.4999999460000501,
+      "normal_force_mN": 7.575997224488863,
+      "pi": 0.772272907695093,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.6749999730000233,
+        "compliance_mm_per_N": 33.00342563163427
+      },
+      "right": {
+        "interference_mm": -0.17500002699997325,
+        "compliance_mm_per_N": 32.99447948689407
+      }
+    },
+    {
+      "case": "d29_m100_c04",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199999460000474,
+      "normal_force_mN": 12.424635971631913,
+      "pi": 1.266527621980827,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.8749999730000239,
+        "compliance_mm_per_N": 33.0034256323261
+      },
+      "right": {
+        "interference_mm": -0.0550000269999764,
+        "compliance_mm_per_N": 32.9944794871705
+      }
+    },
+    {
+      "case": "d29_m100_c06",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999460000463,
+      "normal_force_mN": 24.546232838867205,
+      "pi": 2.502164407631723,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.3749999730000226,
+        "compliance_mm_per_N": 33.003425634055496
+      },
+      "right": {
+        "interference_mm": 0.24499997300002352,
+        "compliance_mm_per_N": 32.99447948786171
+      }
+    },
+    {
+      "case": "d29_m100_c09",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.49999994600004666,
+      "normal_force_mN": 7.575997224541849,
+      "pi": 0.7722729077004943,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.27499997300002404,
+        "compliance_mm_per_N": 33.0034256302507
+      },
+      "right": {
+        "interference_mm": 0.2249999730000226,
+        "compliance_mm_per_N": 32.9944794878156
+      }
+    },
+    {
+      "case": "d29_m150_c06",
+      "split": "train",
+      "diameter_mm": 29.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999460000463,
+      "normal_force_mN": 24.546232838867205,
+      "pi": 1.6681096050878155,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.3749999730000226,
+        "compliance_mm_per_N": 33.003425634055496
+      },
+      "right": {
+        "interference_mm": 0.24499997300002352,
+        "compliance_mm_per_N": 32.99447948786171
+      }
+    },
+    {
+      "case": "d30_m100_c01",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": -0.14000000599994655,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.1499999970000273,
+        "compliance_mm_per_N": 32.98669646332347
+      },
+      "right": {
+        "interference_mm": -0.29000000299997386,
+        "compliance_mm_per_N": 32.987794155035594
+      }
+    },
+    {
+      "case": "d30_m100_c02",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.17999999400005082,
+      "normal_force_mN": 2.7283271505848807,
+      "pi": 0.27811693685880534,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.3499999970000261,
+        "compliance_mm_per_N": 32.98669646322816
+      },
+      "right": {
+        "interference_mm": -0.17000000299997528,
+        "compliance_mm_per_N": 32.987794155121485
+      }
+    },
+    {
+      "case": "d30_m100_c03",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.4999999940000499,
+      "normal_force_mN": 7.578686691080795,
+      "pi": 0.7725470633109881,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.5499999970000249,
+        "compliance_mm_per_N": 32.986696463132844
+      },
+      "right": {
+        "interference_mm": -0.050000002999974966,
+        "compliance_mm_per_N": 32.98779415520739
+      }
+    },
+    {
+      "case": "d30_m100_c04",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.819999994000049,
+      "normal_force_mN": 12.429046231578104,
+      "pi": 1.266977189763313,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.7499999970000236,
+        "compliance_mm_per_N": 32.986696463037596
+      },
+      "right": {
+        "interference_mm": 0.06999999700002535,
+        "compliance_mm_per_N": 32.987794155293166
+      }
+    },
+    {
+      "case": "d30_m100_c06",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999940000476,
+      "normal_force_mN": 24.55494508282745,
+      "pi": 2.503052505894745,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.2499999970000242,
+        "compliance_mm_per_N": 32.986696462799436
+      },
+      "right": {
+        "interference_mm": 0.3699999970000235,
+        "compliance_mm_per_N": 32.98779415550775
+      }
+    },
+    {
+      "case": "d30_m100_c09",
+      "split": "train",
+      "diameter_mm": 30.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.4999999940000517,
+      "normal_force_mN": 7.578686691026048,
+      "pi": 0.7725470633054075,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.1499999970000273,
+        "compliance_mm_per_N": 32.986696463323476
+      },
+      "right": {
+        "interference_mm": 0.3499999970000244,
+        "compliance_mm_per_N": 32.98779415549357
+      }
+    },
+    {
+      "case": "d31_m100_c01",
+      "split": "train",
+      "diameter_mm": 31.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": -0.1400000659999463,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.0249999670000247,
+        "compliance_mm_per_N": 32.99131826672186
+      },
+      "right": {
+        "interference_mm": -0.165000032999971,
+        "compliance_mm_per_N": 33.00223588310705
+      }
+    },
+    {
+      "case": "d31_m100_c02",
+      "split": "train",
+      "diameter_mm": 31.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.17999993400004932,
+      "normal_force_mN": 2.7275381105951677,
+      "pi": 0.2780365046478254,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.22499996700002522,
+        "compliance_mm_per_N": 32.99131826726941
+      },
+      "right": {
+        "interference_mm": -0.04500003299997592,
+        "compliance_mm_per_N": 33.00223588357328
+      }
+    },
+    {
+      "case": "d31_m100_c03",
+      "split": "train",
+      "diameter_mm": 31.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.49999993400005016,
+      "normal_force_mN": 7.576496529486972,
+      "pi": 0.772323805248417,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.42499996700002574,
+        "compliance_mm_per_N": 32.99131826781691
+      },
+      "right": {
+        "interference_mm": 0.0749999670000244,
+        "compliance_mm_per_N": 33.00223588403943
+      }
+    },
+    {
+      "case": "d31_m100_c04",
+      "split": "train",
+      "diameter_mm": 31.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199999340000457,
+      "normal_force_mN": 12.42545494822971,
+      "pi": 1.2666111058338134,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.624999967000021,
+        "compliance_mm_per_N": 32.99131826836447
+      },
+      "right": {
+        "interference_mm": 0.1949999670000247,
+        "compliance_mm_per_N": 33.002235884505666
+      }
+    },
+    {
+      "case": "d31_m100_c06",
+      "split": "train",
+      "diameter_mm": 31.0,
+      "mass_g": 1.0,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999340000462,
+      "normal_force_mN": 24.547850994435095,
+      "pi": 2.5023293572308964,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.1249999670000232,
+        "compliance_mm_per_N": 32.99131826973318
+      },
+      "right": {
+        "interference_mm": 0.4949999670000229,
+        "compliance_mm_per_N": 33.002235885671055
+      }
+    },
+    {
+      "case": "d29_m075_c01",
+      "split": "validation",
+      "diameter_mm": 29.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": -0.1400000539999498,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.27499997300002404,
+        "compliance_mm_per_N": 33.0034256302507
+      },
+      "right": {
+        "interference_mm": -0.41500002699997385,
+        "compliance_mm_per_N": 32.99447948634104
+      }
+    },
+    {
+      "case": "d29_m075_c03",
+      "split": "validation",
+      "diameter_mm": 29.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 0.4999999460000501,
+      "normal_force_mN": 7.575997224488863,
+      "pi": 1.029697210260124,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.6749999730000233,
+        "compliance_mm_per_N": 33.00342563163427
+      },
+      "right": {
+        "interference_mm": -0.17500002699997325,
+        "compliance_mm_per_N": 32.99447948689407
+      }
+    },
+    {
+      "case": "d29_m075_c04",
+      "split": "validation",
+      "diameter_mm": 29.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199999460000474,
+      "normal_force_mN": 12.424635971631913,
+      "pi": 1.688703495974436,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.8749999730000239,
+        "compliance_mm_per_N": 33.0034256323261
+      },
+      "right": {
+        "interference_mm": -0.0550000269999764,
+        "compliance_mm_per_N": 32.9944794871705
+      }
+    },
+    {
+      "case": "d29_m075_c06",
+      "split": "validation",
+      "diameter_mm": 29.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999460000463,
+      "normal_force_mN": 24.546232838867205,
+      "pi": 3.336219210175631,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.3749999730000226,
+        "compliance_mm_per_N": 33.003425634055496
+      },
+      "right": {
+        "interference_mm": 0.24499997300002352,
+        "compliance_mm_per_N": 32.99447948786171
+      }
+    },
+    {
+      "case": "d31_m150_c01",
+      "split": "validation",
+      "diameter_mm": 31.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": -0.1400000659999463,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.0249999670000247,
+        "compliance_mm_per_N": 32.99131826672186
+      },
+      "right": {
+        "interference_mm": -0.165000032999971,
+        "compliance_mm_per_N": 33.00223588310705
+      }
+    },
+    {
+      "case": "d31_m150_c03",
+      "split": "validation",
+      "diameter_mm": 31.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 0.49999993400005016,
+      "normal_force_mN": 7.576496529486972,
+      "pi": 0.514882536832278,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.42499996700002574,
+        "compliance_mm_per_N": 32.99131826781691
+      },
+      "right": {
+        "interference_mm": 0.0749999670000244,
+        "compliance_mm_per_N": 33.00223588403943
+      }
+    },
+    {
+      "case": "d31_m150_c04",
+      "split": "validation",
+      "diameter_mm": 31.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199999340000457,
+      "normal_force_mN": 12.42545494822971,
+      "pi": 0.844407403889209,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.624999967000021,
+        "compliance_mm_per_N": 32.99131826836447
+      },
+      "right": {
+        "interference_mm": 0.1949999670000247,
+        "compliance_mm_per_N": 33.002235884505666
+      }
+    },
+    {
+      "case": "d31_m150_c06",
+      "split": "validation",
+      "diameter_mm": 31.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999340000462,
+      "normal_force_mN": 24.547850994435095,
+      "pi": 1.6682195714872643,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.1249999670000232,
+        "compliance_mm_per_N": 32.99131826973318
+      },
+      "right": {
+        "interference_mm": 0.4949999670000229,
+        "compliance_mm_per_N": 33.002235885671055
+      }
+    },
+    {
+      "case": "d28_m150_c01",
+      "split": "test",
+      "diameter_mm": 28.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": -0.14000011399995826,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.39999994300001995,
+        "compliance_mm_per_N": 33.04058438784707
+      },
+      "right": {
+        "interference_mm": -0.5400000569999782,
+        "compliance_mm_per_N": 33.02210828926379
+      }
+    },
+    {
+      "case": "d28_m150_c03",
+      "split": "test",
+      "diameter_mm": 28.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 0.49999988600003986,
+      "normal_force_mN": 7.568566549531938,
+      "pi": 0.5143436323161358,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.7999999430000192,
+        "compliance_mm_per_N": 33.04058439065583
+      },
+      "right": {
+        "interference_mm": -0.30000005699997934,
+        "compliance_mm_per_N": 33.02210829068966
+      }
+    },
+    {
+      "case": "d28_m150_c04",
+      "split": "test",
+      "diameter_mm": 28.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199998860000407,
+      "normal_force_mN": 12.41245024523968,
+      "pi": 0.8435236320244431,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.9999999430000197,
+        "compliance_mm_per_N": 33.040584392060154
+      },
+      "right": {
+        "interference_mm": -0.180000056999979,
+        "compliance_mm_per_N": 33.02210829140259
+      }
+    },
+    {
+      "case": "d28_m150_c06",
+      "split": "test",
+      "diameter_mm": 28.0,
+      "mass_g": 1.5,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199998860000342,
+      "normal_force_mN": 24.522159483150453,
+      "pi": 1.666473631202885,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.4999999430000168,
+        "compliance_mm_per_N": 33.04058439557118
+      },
+      "right": {
+        "interference_mm": 0.11999994300001746,
+        "compliance_mm_per_N": 33.022108293184914
+      }
+    },
+    {
+      "case": "d31_m075_c01",
+      "split": "test",
+      "diameter_mm": 31.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": -0.1400000659999463,
+      "normal_force_mN": 0.0,
+      "pi": 0.0,
+      "gate": 0,
+      "left": {
+        "interference_mm": 0.0249999670000247,
+        "compliance_mm_per_N": 32.99131826672186
+      },
+      "right": {
+        "interference_mm": -0.165000032999971,
+        "compliance_mm_per_N": 33.00223588310705
+      }
+    },
+    {
+      "case": "d31_m075_c03",
+      "split": "test",
+      "diameter_mm": 31.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 0.49999993400005016,
+      "normal_force_mN": 7.576496529486972,
+      "pi": 1.029765073664556,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.42499996700002574,
+        "compliance_mm_per_N": 32.99131826781691
+      },
+      "right": {
+        "interference_mm": 0.0749999670000244,
+        "compliance_mm_per_N": 33.00223588403943
+      }
+    },
+    {
+      "case": "d31_m075_c04",
+      "split": "test",
+      "diameter_mm": 31.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 0.8199999340000457,
+      "normal_force_mN": 12.42545494822971,
+      "pi": 1.688814807778418,
+      "gate": 1,
+      "left": {
+        "interference_mm": 0.624999967000021,
+        "compliance_mm_per_N": 32.99131826836447
+      },
+      "right": {
+        "interference_mm": 0.1949999670000247,
+        "compliance_mm_per_N": 33.002235884505666
+      }
+    },
+    {
+      "case": "d31_m075_c06",
+      "split": "test",
+      "diameter_mm": 31.0,
+      "mass_g": 0.75,
+      "mu": 0.5,
+      "squeeze_mm": 1.6199999340000462,
+      "normal_force_mN": 24.547850994435095,
+      "pi": 3.3364391429745286,
+      "gate": 1,
+      "left": {
+        "interference_mm": 1.1249999670000232,
+        "compliance_mm_per_N": 32.99131826973318
+      },
+      "right": {
+        "interference_mm": 0.4949999670000229,
+        "compliance_mm_per_N": 33.002235885671055
+      }
+    }
+  ]
+}

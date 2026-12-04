@@ -1,9 +1,5 @@
-/runs/finray_energy_training/protocol.json -text
-/runs/finray_energy_training/lambda_E.json -text
-/runs/finray_lift_decomposition/protocol.json -text
-/runs/finray_lift_decomposition_long/protocol.json -text
-/runs/finray_direct_pgr/protocol.json -text
-/runs/finray_direct_pgr/training_plan.json -text
-/runs/finray_direct_pgr_pi_prior/pi_values.json -text
-/runs/finray_contact_benchmark/protocol.json -text
-/runs/finray_mu_generalization/pi_predictions.json -text
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+/model/pi_values.json -text whitespace=cr-at-eol
+/checkpoints/*/*.pt binary
