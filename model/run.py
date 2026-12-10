@@ -13,11 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import base
 from decoder import make_queries
+from dataset_config import load_protocol
 import training
 
 
-def load_tables(device, surface_dir, quadratic_dir):
-    manifest = base.read(base.OUT / "tables_manifest.json")
+def load_tables(device, surface_dir, quadratic_dir, manifest_path=None):
+    manifest = base.read(manifest_path or base.OUT / "tables_manifest.json")
     tables = []
     for side, entry in manifest.items():
         surface = surface_dir / f"force_decoder_tables_{side}.npz"
@@ -41,20 +42,65 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--checkpoint-dir", type=Path, help="Defaults to the released weights for this seed")
     parser.add_argument("--init-dir", type=Path, help="Matched step-zero checkpoint and setup for training")
+    parser.add_argument("--object-surfaces", type=Path,
+                        help="JSON mapping condition IDs (or default) to rigid surface specifications")
+    parser.add_argument("--dataset-protocol", type=Path,
+                        help="Split protocol with train_ids/validation_ids, or the prepared cup manifest.json")
+    parser.add_argument("--tables-manifest", type=Path,
+                        help="SHA-256 manifest of the mechanics tables (defaults to model/tables_manifest.json)")
+    parser.add_argument("--projection-training", choices=("on", "off"), default="on",
+                        help="off trains the comparison arm: Z balance only, full projection at inference")
+    parser.add_argument("--arm", default="G_equilibrium_quadratic_full", help="Label stored in setup.json")
+    parser.add_argument("--checkpoints", help="Comma-separated update schedule overriding 4200,14000,28000,42000 (smoke tests)")
+    parser.add_argument("--update", type=int, help="Replay this checkpoint (defaults to the last scheduled update)")
+    parser.add_argument("--split", choices=("validation", "test"), default="validation", help="Replay split")
+    parser.add_argument("--approve-test", action="store_true", help="Required for a test-split replay")
+    parser.add_argument("--telemetry", type=Path, help="Replay only: write per-query equilibrium/projection CSV")
     args = parser.parse_args()
-    tables = partial(load_tables, surface_dir=args.surface_dir, quadratic_dir=args.quadratic_dir)
-    queries = partial(make_queries, quadratic_dir=args.quadratic_dir)
+    if args.checkpoints:
+        training.CHECKPOINTS = tuple(int(x) for x in args.checkpoints.split(","))
+        if list(training.CHECKPOINTS) != sorted(set(training.CHECKPOINTS)) or training.CHECKPOINTS[0] < 1:
+            parser.error("--checkpoints must be increasing positive updates")
+    if args.split == "test" and not (args.command == "replay" and args.approve_test):
+        parser.error("Test replay requires the replay command and --approve-test")
+    settings = load_protocol(args.dataset_protocol) if args.dataset_protocol else base.SPLITS
+    if args.split == "test":
+        settings = dict(settings, test_ids=base.read(base.DATA / "manifest.json")["split"]["test"])
+    if settings.get("object_class") == "rigid_cup" and args.dataset_protocol.resolve() != (base.DATA / "manifest.json").resolve():
+        parser.error("Use the manifest.json from FINRAY_DATA for the cup run")
+    if settings.get("object_class") == "rigid_cup" and args.command == "replay" and not args.checkpoint_dir:
+        parser.error("Cup replay requires --checkpoint-dir from the trained cup run")
+    surfaces = base.read(args.object_surfaces) if args.object_surfaces else None
+    tables = partial(load_tables, surface_dir=args.surface_dir, quadratic_dir=args.quadratic_dir,
+                     manifest_path=args.tables_manifest)
+    queries = partial(make_queries, quadratic_dir=args.quadratic_dir, object_surfaces=surfaces,
+                      tables_manifest=args.tables_manifest,
+                      project_in_training=args.projection_training == "on")
     torch.set_num_threads(2)
     with threadpool_limits(limits=1):
         if args.command == "train":
             if not args.init_dir:
                 parser.error("training requires --init-dir")
-            training.train(args.seed, args.output, args.init_dir, queries, tables)
+            training.train(args.seed, args.output, args.init_dir, queries, tables, settings=settings,
+                           arm=args.arm, tables_manifest=args.tables_manifest,
+                           projection_training=args.projection_training)
         else:
             if args.output.exists():
                 parser.error("--output must be a new directory for each replay")
             folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
-            training.replay(folder, args.output, queries, tables)
+            update = args.update or training.CHECKPOINTS[-1]
+            if args.telemetry is None:
+                training.replay(folder, args.output, queries, tables, update=update, settings=settings, split=args.split)
+                return
+            import csv
+            with args.telemetry.open("x", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("phase", "case", "frame", "status", "projection", "shift_mm",
+                                 "residual_left_mN", "residual_right_mN", "raw_left_mN", "raw_right_mN",
+                                 "load_left_mN", "load_right_mN", "projection_change_left_mN",
+                                 "projection_change_right_mN"))
+                logged = partial(queries, writer=writer, phase=args.split)
+                training.replay(folder, args.output, logged, tables, update=update, settings=settings, split=args.split)
 
 
 if __name__ == "__main__":

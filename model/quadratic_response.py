@@ -38,6 +38,14 @@ class QuadraticResponse:
         self.ez = normal / self.area
         self.frame = torch.stack((self.ex, torch.linalg.cross(self.ez, self.ex), self.ez), dim=1)
         self.local_force = self.elastic((self.edges @ self.frame.mT) * self.mask - self.local)
+        self.pairs = torch.triu_indices(9, 9, device=device)
+        self.coefficients = None
+        if device.type == "cuda":
+            try:
+                self.coefficients = self.element_coefficients()
+            except torch.cuda.OutOfMemoryError:
+                # The original QR evaluation also works without the optional table.
+                pass
 
     def elastic(self, local_displacement):
         gradient = local_displacement.mT @ self.grad
@@ -45,10 +53,8 @@ class QuadraticResponse:
         stress = self.mu * (gradient + gradient.mT) + self.lam * trace[:, None, None] * self.eye
         return -self.volume[:, None, None] * (self.grad @ stress.mT)
 
-    def force_curvature(self, displacement):
-        """H[u,u] for internal force, differentiating both the QR frame and local stress."""
-        u = displacement[self.tets]
-        du = u - u[:, :1]
+    def element_curvature(self, du):
+        """Element H[u,u], using edge displacements relative to the first vertex."""
         a, b = du[:, 1], du[:, 2]
         cross = torch.linalg.cross
         ex1, ex2 = unit_derivatives(self.ex, self.length, a, torch.zeros_like(a))
@@ -60,7 +66,34 @@ class QuadraticResponse:
         frame2 = torch.stack((ex2, ey2, ez2), dim=1)
         force1 = self.elastic((du @ self.frame.mT + self.edges @ frame1.mT) * self.mask)
         force2 = self.elastic((2 * du @ frame1.mT + self.edges @ frame2.mT) * self.mask)
-        element = force2 @ self.frame + 2 * force1 @ frame1 + self.local_force @ frame2
+        return force2 @ self.frame + 2 * force1 @ frame1 + self.local_force @ frame2
+
+    @torch.no_grad()
+    def element_coefficients(self):
+        # H[u,u] is quadratic in the nine relative displacement components.
+        # Polarization gives the mixed coefficient including its factor of two.
+        basis = self.sag.new_zeros(9, 4, 3)
+        basis[:, 1:] = torch.eye(9, dtype=basis.dtype, device=basis.device).view(9, 3, 3)
+        diagonal = [self.element_curvature(e.unsqueeze(0)) for e in basis]
+        coefficients = self.sag.new_empty(len(self.tets), 12, self.pairs.shape[1])
+        for column, (i, j) in enumerate(self.pairs.T.tolist()):
+            value = diagonal[i]
+            if i != j:
+                direction = (basis[i] + basis[j]).unsqueeze(0)
+                value = self.element_curvature(direction) - diagonal[i] - diagonal[j]
+            coefficients[:, :, column] = value.flatten(1)
+        return coefficients
+
+    def force_curvature(self, displacement):
+        """Assemble the sag-state force Hessian applied twice to the displacement."""
+        u = displacement[self.tets]
+        du = u - u[:, :1]
+        if self.coefficients is None:
+            element = self.element_curvature(du)
+        else:
+            edges = du[:, 1:].reshape(-1, 9)
+            products = edges.index_select(1, self.pairs[0]) * edges.index_select(1, self.pairs[1])
+            element = torch.bmm(self.coefficients, products.unsqueeze(2))
         return torch.zeros_like(self.sag).index_add(0, self.tets.flatten(), element.reshape(-1, 3))
 
     def interior_solve(self, rhs):

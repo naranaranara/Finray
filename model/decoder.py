@@ -1,12 +1,12 @@
 from dataclasses import replace
 import torch
+from mesh_contact import MeshFinger
 import base
 import equilibrium as E
 from quadratic_response import QuadraticResponse
 from pgr.inference_sofa import _apply_sphere_residual, _sphere_residual_prior
 from pgr.models.grip import mesh_geometry, spatial_pool_geometry
 
-PATCH = E.PATCH
 FORCE_SCALE = 0.01
 CUTOFF = 0.2
 
@@ -36,75 +36,68 @@ class TruncatedInverse(torch.autograd.Function):
         return basis @ (slope * (basis.T @ ((upstream + upstream.T) * .5) @ basis)) @ basis.T
 
 
-def project_loads(raw, normals, weight):
+def project_loads(raw, arms, weight):
     """Orthogonal load correction, including incompatible external wrenches."""
-    left, right = normals.double().unbind()
+    left, right = arms.double().unbind()
     load = raw.double()
-    if torch.dot(left, right) > 0:
-        # Nearby contacts can drop additional modes under the reference cutoff.
-        eye = torch.eye(3, device=load.device, dtype=load.dtype)
-        a = torch.cat((torch.cat((eye, eye), 1), torch.cat((skew(left), skew(right)), 1)))
-        zero = torch.zeros_like(a)
-        block = torch.cat((torch.cat((zero, a), 1), torch.cat((a.T, zero), 1)))
-        residual = torch.cat((weight, weight.new_zeros(3))) - a @ load.flatten()
-        return load + (TruncatedInverse.apply(block)[6:, :6] @ residual).view(2, 3)
-    # Opposing normals retain all five nonzero modes. Remove the unachievable
-    # wrench along the left null vector before solving for the load difference.
-    chord = left - right
-    length = chord.norm()
-    axis = chord / length
-    moment_arm = .5 * (left + right)
-    v = torch.linalg.cross(moment_arm, axis)
-    null_component = torch.dot(v, weight) / (1. + torch.dot(v, v))
-    resultant = weight - v * null_component
-    moment = -axis * null_component
-    half_diff = (torch.linalg.cross(axis, torch.linalg.cross(moment_arm, resultant) - moment) / length
-                 + .5 * axis * torch.dot(axis, load[0] - load[1]))
-    return torch.stack((.5 * resultant + half_diff, .5 * resultant - half_diff))
+    eye = torch.eye(3, device=load.device, dtype=load.dtype)
+    a = torch.cat((torch.cat((eye, eye), 1), torch.cat((skew(left), skew(right)), 1)))
+    zero = torch.zeros_like(a)
+    block = torch.cat((torch.cat((zero, a), 1), torch.cat((a.T, zero), 1)))
+    residual = torch.cat((weight, weight.new_zeros(3))) - a @ load.flatten()
+    return load + (TruncatedInverse.apply(block)[6:, :6] @ residual).view(2, 3)
 
 class EquilibriumShift(torch.autograd.Function):
     """Implicit derivative of the converged scalar R2 balance on its active branch."""
 
     @staticmethod
-    def forward(ctx, center, residual_z, solution, surfaces, commands, radius):
-        ctx.save_for_backward(center, solution)
-        ctx.geometry = surfaces, commands, radius
+    def forward(ctx, center, residual_z, solution, surfaces, commands, rotation):
+        ctx.save_for_backward(center, solution, rotation)
+        ctx.geometry = surfaces, commands
         return solution
 
     @staticmethod
     def backward(ctx, upstream):
-        center, solution = ctx.saved_tensors
-        surfaces, commands, radius = ctx.geometry
+        center, solution, rotation = ctx.saved_tensors
+        surfaces, commands = ctx.geometry
         with torch.enable_grad():
             at_root = (center.detach() + E.z_shift(solution)).detach().requires_grad_()
-            patches = E.patches_at(surfaces, at_root, commands, radius)
+            orientation = rotation.detach().requires_grad_()
+            patches = E.patches_at(surfaces, at_root, commands, orientation)
             balance = patches[0].geo[2] + patches[1].geo[2]
-            if balance.requires_grad:
-                grad, = torch.autograd.grad(balance, at_root)
-            else:
-                grad = torch.zeros_like(center)
-        # Flat balance has no locally identifiable root. Keep the translation
-        # fixed on that branch, as for an inactive correction.
+            grads = (torch.autograd.grad(balance, (at_root, orientation), allow_unused=True)
+                     if balance.requires_grad else (None, None))
+        grad = grads[0] if grads[0] is not None else torch.zeros_like(center)
         scale = torch.where(grad[2].abs() > 1e-8, -upstream / grad[2], 0.)
-        return scale * grad, scale, None, None, None, None
+        return scale * grad, scale, None, None, None, None if grads[1] is None else scale * grads[1]
+
 
 class FullQueries(base.MatchedQueries):
-    def __init__(self, case, row, norm, tables):
+    def __init__(self, case, row, norm, tables, mesh):
         super().__init__(case, row, norm)
+        self.object_mesh = mesh
+        g = case.metadata["arrays"].geometry
+        self.rest_rotation = mesh.V.new_tensor(g["sphere_initial_rotation"])
+        self.rest_com = mesh.V.new_tensor(g["sphere_initial_center_m"])
+        self.cloud_offset = self.problem.X[self.sphere].double().mean(0) - self.rest_com
         self.fingers = []
-        for i, table in enumerate(tables):
-            nodes = (self.problem.body_id == i).nonzero(as_tuple=True)[0]
-            obs = nodes[table["obs_local"]]
-            self.fingers.append(dict(obs=obs, G=table["G"], x_sag=table["x_sag"][table["obs_local"]]))
-        self.axes = torch.arange(3, device=self.raw.device)
-        self.radii = self.raw[:, 18].tolist()
+        offsets = []
+        for side, table in enumerate(tables):
+            ids = (self.problem.body_id == side).nonzero(as_tuple=True)[0]
+            self.fingers.append(dict(obs=ids[table["obs_local"]]))
+            fixed = self.conditions[0].fixed_mask[ids].all(1)
+            delta = self.problem.X[ids][fixed] - table["x_sag"][fixed]
+            if not len(delta) or not torch.allclose(delta, delta[:1].expand_as(delta), atol=1e-7, rtol=0):
+                raise ValueError("Finger clamps do not match the reference mechanics table by translation")
+            offsets.append(delta.mean(0))
+        self.finger_offsets = torch.stack(offsets)
         self.sphere_priors = {}
         # Frame-zero inputs and graph topology are fixed for all one-shot queries.
         with torch.no_grad():
             object_mask = self.reference["node"][:, 2] == 1
             object_nodes = object_mask.nonzero(as_tuple=True)[0]
             if object_nodes.numel() < 3:
-                raise ValueError("Rigid bottle requires at least three reference nodes")
+                raise ValueError("Rigid object requires at least three reference nodes")
             offset, support = spatial_pool_geometry(
                 self.node, self.world, self.reference, object_mask, self.node.dtype
             )
@@ -113,7 +106,6 @@ class FullQueries(base.MatchedQueries):
         self.last_forces = None
         self.surfaces = [t["surface"] for t in tables]
         self.curvatures = [t["quadratic"] for t in tables]
-        self.initial_height = self.initial.q[self.sphere, 0].mean()
 
     def predict(self, model, norm, index):
         context = self.conditioning[index]
@@ -136,7 +128,7 @@ class FullQueries(base.MatchedQueries):
         if self.offset[index]:
             sphere = sphere + sphere.new_tensor([self.offset[index], 0., 0.])
         point = (self.initial.q + condition.dt * self.initial.velocity).clone()
-        sphere, responses = self.contact_geometry(sphere, output, index)
+        sphere, responses = self.contact_geometry(sphere, output, index, rotation)
         point.index_copy_(0, self.sphere, sphere)
         forces = []
         for finger, (shape, F) in zip(self.fingers, responses):
@@ -147,39 +139,45 @@ class FullQueries(base.MatchedQueries):
         return replace(self.initial, q=point, object_rotation=rotation,
                        velocity=(point - self.initial.q) / condition.dt)
 
-    def contact_geometry(self, sphere, output, index):
-        center = sphere.mean(0)
-        commands = self.raw[index, 9:15].reshape(2, 3).to(center)
-        radius = self.radii[index]
+    def contact_geometry(self, sphere, output, index, rotation):
+        center = sphere.double().mean(0) - rotation @ self.cloud_offset
+        commands = self.raw[index, 9:15].reshape(2, 3) + self.finger_offsets
+        orientation = rotation @ self.rest_rotation
+        closing = torch.zeros_like(commands)
+        closing[:, 2] = self.delta[index, :, 2]
+        geom = [MeshFinger(surface, self.object_mesh, center - cmd, orientation, stroke)
+                for surface, cmd, stroke in zip(self.surfaces, commands, closing)]
         with torch.no_grad():
-            eligible = bool(center[0] - self.initial_height > E.LIFT) and all(
-                ((s.sag - (center - c)).norm(dim=1) < radius + PATCH).any()
-                for s, c in zip(self.surfaces, commands))
-            geom = ([s.neighborhood(center - c, radius) for s, c in zip(self.surfaces, commands)]
-                    if eligible else self.surfaces)
-            old = E.patches_at(geom, center, commands, radius)
+            old = E.patches_at(geom, center, commands, orientation)
+            eligible = bool(center[0] - self.rest_com[0] > E.LIFT) and all(
+                finger.has_initial_patch for finger in geom)
         residual = torch.stack([FORCE_SCALE * (p.weights[:, None] * output[f["obs"][p.nodes]]).sum(0)
                                 for p, f in zip(old, self.fingers)])
-        patches, status, shift = old, "inactive", center.new_zeros(())
+        status = "inactive" if all(p.valid for p in old) else "invalid_patch"
+        patches, shift = old, center.new_zeros(())
         if eligible:
             rz = residual[:, 2].sum()
-            shift, patches, status = E.solve(geom, center, commands, radius, old, rz)
+            shift, patches, status = E.solve(geom, center, commands, orientation, old, rz)
             if status in ("balanced", "boundary"):
-                if torch.is_grad_enabled() and (center.requires_grad or rz.requires_grad):
+                if torch.is_grad_enabled() and (center.requires_grad or rz.requires_grad or orientation.requires_grad):
                     if status == "balanced":
-                        shift = EquilibriumShift.apply(center, rz, shift, geom, commands, radius)
-                    patches = E.patches_at(geom, center + E.z_shift(shift), commands, radius)
-                sphere = sphere + E.z_shift(shift)
+                        shift = EquilibriumShift.apply(center, rz, shift, geom, commands, orientation)
+                    patches = E.patches_at(geom, center + E.z_shift(shift), commands, orientation)
+                sphere = sphere + E.z_shift(shift).to(sphere)
         self.last_status, self.last_shift = status, shift.detach()
         geo = torch.stack([p.geo for p in patches])
         raw = geo + residual
         loads, state = raw, "off"
-        if status in ("balanced", "boundary"):
+        # Comparison arm: train with the Z balance only and project at inference.
+        training_off = torch.is_grad_enabled() and not getattr(self, "project_in_training", True)
+        if status in ("balanced", "boundary") and training_off:
+            state = "training_off"
+        elif status in ("balanced", "boundary"):
             norms = geo.norm(dim=1, keepdim=True)
             if (norms > 0).all():
-                normals = geo / norms
+                arms = torch.stack([p.arm for p in patches]) / self.object_mesh.bound_radius
                 weight = self.raw[index, 19].double() * self.raw[index, 15:18].double()
-                loads = project_loads(raw, normals, weight).to(raw)
+                loads = project_loads(raw, arms, weight).to(raw)
                 state = "projected"
             else:
                 state = "no_normal"
@@ -206,8 +204,9 @@ class FullQueries(base.MatchedQueries):
             responses.append((shape + command, total))
         return sphere, responses
 
-def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check"):
-    manifest = base.read(base.OUT / "tables_manifest.json")
+def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check", object_surfaces=None,
+                 tables_manifest=None, project_in_training=True):
+    manifest = base.read(tables_manifest or base.OUT / "tables_manifest.json")
     for side, table in zip(("left", "right"), tables):
         surface = table["surface"] = E.ContactSurface(table)
         if row_layout:
@@ -215,7 +214,14 @@ def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=No
         table["quadratic"] = QuadraticResponse(quadratic_dir / f"{side}.npz",
                                                  manifest[side]["sha256"], table["G"])
     pi = base.pi_table()
-    queries = {cid: FullQueries(case, pi[cid], norm, tables) for cid, case in cases.items()}
+    from mesh_prior import case_surface
+    cache, queries = {}, {}
+    for cid, case in cases.items():
+        mesh, row, spec = case_surface(cid, case, object_surfaces, cache, pi)
+        queries[cid] = FullQueries(case, row, norm, tables, mesh)
+        queries[cid].surface_spec = spec
+        queries[cid].pi_row = row
     for cid, q in queries.items():
         q.case_id, q.row_layout, q.writer, q.phase = cid, row_layout, writer, phase
+        q.project_in_training = project_in_training
     return queries

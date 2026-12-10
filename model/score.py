@@ -5,14 +5,13 @@ import json
 import hashlib
 import os
 from pathlib import Path
-import sys
+import torch
 import numpy as np
-import h5py
+from dataset_config import grasp_criteria, load_protocol
+from object_surface import build_surface, mesh_spec
 from scipy.spatial.transform import Rotation
 
 OUT = Path(__file__).resolve().parent
-sys.path.insert(0, str(OUT.parent / "src"))
-from pgr.evaluation.sofa_quality import closest_points_on_triangles
 
 DATA = Path(os.environ.get("FINRAY_DATA", OUT.parent / "data" / "finray_sofa_settled_floor_v2"))
 NS = 7104
@@ -26,26 +25,16 @@ def read(path):
 CASES = read(OUT / "protocol.json")["validation_ids"]
 
 
-def query(triangles, center, radius, search_gap, scope=None):
-    relative = triangles - center
-    lo = relative.min(1)
-    hi = relative.max(1)
-    distance = np.linalg.norm(np.maximum(np.maximum(lo, -hi), 0.), axis=1)
-    selected = distance <= radius + search_gap + 1e-12
-    if scope is not None:
-        selected |= scope
-    ids = np.flatnonzero(selected)
-    gap = np.full(len(triangles), np.inf)
-    closest = np.zeros((len(triangles), 3))
-    if len(ids):
-        gap[ids], closest[ids] = closest_points_on_triangles(center, triangles[ids])
-        gap[ids] -= radius
-    return gap, closest
-
-
 class Trajectories:
     def __init__(self, cid, folder):
+        meta = read(folder/"rollout.json")
         data = DATA / "cases" / cid
+        self.controls = np.load(data / "controls.npy", mmap_mode="r")
+        spec = meta.get("object_surface")
+        if spec is None:
+            spec = read(data / "case.json").get("object_surface", {"kind": "sphere_mesh"})
+        torch.set_num_threads(1)
+        self.mesh = build_surface(mesh_spec(spec, self.controls[0, 18]), "cpu", data)
         self.predicted = np.load(folder / "positions.npy", mmap_mode="r")
         self.relative_rotations = np.load(folder / "rotations.npy", mmap_mode="r")
         assert len(self.predicted) == len(self.relative_rotations) == 650
@@ -53,7 +42,6 @@ class Trajectories:
                          for side in ("left", "right")]
         self.poses = np.load(data / "sphere_pose_xyz_xyzw.npy", mmap_mode="r")
         self.rotations = Rotation.from_quat(self.poses[:, 3:]).as_matrix()
-        self.controls = np.load(data / "controls.npy", mmap_mode="r")
         with np.load(data / "geometry.npz") as g:
             self.surface = [g[f"{side}_surface_indices"] for side in ("left", "right")]
             self.sphere = g["body_id"] == 2
@@ -74,6 +62,22 @@ class Trajectories:
                    self.controls[:, 9:15].astype(np.float32)[:, self.body[nodes] * 3 + axes])
         assert np.array_equal(self.predicted[:, nodes, axes], q_fixed)
         assert np.isfinite(self.predicted).all() and np.isfinite(self.relative_rotations).all()
+
+    def face_gaps(self, frame, cutoff, required=None):
+        x,center,rotation = frame
+        tensor = torch.as_tensor
+        keep = None if required is None else tensor(required)
+        return self.mesh.triangle_gaps(tensor(x[self.faces]),tensor(rotation),tensor(center),cutoff,keep).numpy()
+
+    def node_gaps(self, frame):
+        x,center,rotation = frame
+        nodes = x[~self.sphere]
+        return self.mesh.distance(torch.as_tensor(nodes),torch.as_tensor(rotation),
+                                  torch.as_tensor(center),cutoff=.003).numpy()
+
+    def floor_gap(self, frame, floor):
+        _,center,rotation = frame
+        return center[0]+float((self.mesh.V.numpy() @ rotation[0]).min())-floor
 
     def fem(self, frame):
         x = self.rest.copy()
@@ -107,11 +111,19 @@ def task(rows,ref,step):
         above_at_lift_start=next(r["floor_m"]>LIFT for r in rows if r["frame"]==250))
 
 def sofa_hold(cid):
+    import h5py
+    record = read(DATA / "cases" / cid / "case.json")
+    dt = record["dt_s"]
+    native_dt = record.get("native_dt_s", dt)
+    stride = round(dt / native_dt)
+    if stride < 1 or not np.isclose(stride * native_dt, dt, atol=1e-12, rtol=0):
+        raise ValueError(f"Contact times do not align with prepared frames for {cid}")
     out = {}
     with h5py.File(DATA / "source_contacts" / f"{cid}.h5", "r") as h:
         for f in HOLD:
-            g = h["frames"][f"{f:06d}"]
-            assert g.attrs["solver_step_index"] == f
+            native = f * stride
+            g = h["frames"][f"{native:06d}"]
+            assert g.attrs["solver_step_index"] == native
             out[f] = np.array([g["forces"][f"{s}_sphere/force_on_sphere_world_N"][:].sum(0) for s in SIDES])
     return out
 
@@ -120,12 +132,18 @@ def range_stats(pred, true):
     p, t = np.asarray(pred) * 1e3, np.asarray(true) * 1e3
     c = np.linalg.norm(t, axis=1) > 1e-3
     pz, tz = np.abs(p[c, 2]), np.abs(t[c, 2])
-    return dict(points=int(c.sum()), true_closing_range_mN=[float(tz.min()), float(tz.max())],
-                pred_closing_range_mN=[float(pz.min()), float(pz.max())],
-                closing_slope=float(np.polyfit(tz, pz, 1)[0]), closing_corr=float(np.corrcoef(tz, pz)[0, 1]),
-                mean_abs_closing_mN=float(np.abs(pz - tz).mean()), mean_rel_closing_pct=float(100 * (np.abs(pz - tz) / tz).mean()),
-                mean_abs_vertical_mN=float(np.abs(p[c, 0] - t[c, 0]).mean()),
-                false_force_mN=float(np.linalg.norm(p[~c], axis=1).mean()) if (~c).any() else None)
+    varying = len(tz)>1 and np.ptp(tz)>0
+    closing = tz > 0
+    return dict(points=int(c.sum()),
+                true_closing_range_mN=[float(tz.min()),float(tz.max())] if len(tz) else None,
+                pred_closing_range_mN=[float(pz.min()),float(pz.max())] if len(pz) else None,
+                closing_slope=float(np.polyfit(tz,pz,1)[0]) if varying else None,
+                closing_corr=float(np.corrcoef(tz,pz)[0,1]) if varying and np.ptp(pz)>0 else None,
+                mean_abs_closing_mN=float(np.abs(pz-tz).mean()) if len(tz) else None,
+                mean_rel_closing_pct=float(100*(np.abs(pz[closing]-tz[closing])/tz[closing]).mean()) if closing.any() else None,
+                mean_abs_vertical_mN=float(np.abs(p[c,0]-t[c,0]).mean()) if c.any() else None,
+                false_force_mN=float(np.linalg.norm(p[~c],axis=1).mean()) if (~c).any() else None)
+
 
 def extra_case(args):
     root, cid = args
@@ -135,10 +153,9 @@ def extra_case(args):
                node_all=0., node_all_n=0)
     for index in range(1, 651):
         fem = t.fem(index); pred = t.prediction(index)
-        radius = float(t.controls[index - 1, 18])
-        fem_gap, _ = query(fem[0][t.faces], fem[1], radius, near_gap)
+        fem_gap = t.face_gaps(fem, near_gap)
         active = fem_gap <= active_gap; near = fem_gap <= near_gap
-        gap, _ = query(pred[0][t.faces], pred[1], radius, active_gap, near)
+        gap = t.face_gaps(pred, active_gap, near)
         acc["max_pen"] = max(acc["max_pen"], float(-gap.min()))
         if active.any():
             err = gap[active] - fem_gap[active]; w = t.area[active]
@@ -146,7 +163,7 @@ def extra_case(args):
         acc["near_abs"] += float(t.area[near] @ np.abs(gap[near] - fem_gap[near])); acc["near_area"] += float(t.area[near].sum())
         d = np.linalg.norm(pred[0][:2 * NS] - fem[0][:2 * NS], axis=1)
         acc["node_all"] += float(d.sum()); acc["node_all_n"] += d.size
-        node_gap = np.linalg.norm(fem[0][:2 * NS] - fem[1], axis=1) - radius
+        node_gap = t.node_gaps(fem)
         for side in (0, 1):
             s = slice(side * NS, (side + 1) * NS)
             if node_gap[s].min() <= 1e-4:
@@ -155,22 +172,20 @@ def extra_case(args):
     return acc
 
 
-def extras(root):
-    ids = CASES
+def extras(root, ids):
     with ProcessPoolExecutor(max_workers=4) as pool:
         parts = list(pool.map(extra_case, [(str(root), cid) for cid in ids]))
     tot = {k: (max(p[k] for p in parts) if k == "max_pen" else sum(p[k] for p in parts)) for k in parts[0]}
-    mean = tot["bias_sum"] / tot["bias_area"]
-    return dict(contact_face_bias_um=1e6 * mean, contact_face_rms_um=1e6 * (tot["bias_sq"] / tot["bias_area"]) ** .5,
-                near_face_gap_mae_um=1e6 * tot["near_abs"] / tot["near_area"], max_penetration_um=1e6 * tot["max_pen"],
-                near_contact_node_error_mm=1e3 * tot["node_near"] / tot["node_near_n"],
+    mean = tot["bias_sum"] / tot["bias_area"] if tot["bias_area"] else None
+    return dict(contact_face_bias_um=1e6 * mean if mean is not None else None, contact_face_rms_um=1e6 * (tot["bias_sq"] / tot["bias_area"]) ** .5 if tot["bias_area"] else None,
+                near_face_gap_mae_um=1e6 * tot["near_abs"] / tot["near_area"] if tot["near_area"] else None, max_penetration_um=1e6 * tot["max_pen"],
+                near_contact_node_error_mm=1e3 * tot["node_near"] / tot["node_near_n"] if tot["node_near_n"] else None,
                 all_node_error_mm=1e3 * tot["node_all"] / tot["node_all_n"])
 
-def score_prediction(root, expected):
+def score_prediction(root, expected, ids=CASES):
     """Apply the frozen checkpoint selection metrics to a sealed validation replay."""
-    references = read(OUT / "task_references.json")
     parts=[]
-    for cid in CASES:
+    for cid in ids:
         print('metric case start',root.parent.parent.name,root.name,cid,flush=True)
         meta=read(root/cid/'rollout.json')
         assert meta['checkpoint_sha256']==expected
@@ -179,31 +194,35 @@ def score_prediction(root, expected):
         assert t.surface[0].size==t.surface[1].size==7104
         near_sum=0.;near_n=0;all_sum=0.;all_n=0;rows=[]
         for frame in range(1,651):
-            fem=t.fem(frame);pred=t.prediction(frame);radius=float(t.controls[frame-1,18])
+            fem=t.fem(frame);pred=t.prediction(frame)
             d=np.linalg.norm(pred[0][:14208]-fem[0][:14208],axis=1)
             all_sum+=float(d.sum());all_n+=d.size
-            gap=np.linalg.norm(fem[0][:14208]-fem[1],axis=1)-radius
+            gap=t.node_gaps(fem)
             for side in (0,1):
                 section=slice(side*7104,(side+1)*7104)
                 if gap[section].min()<=1e-4:
                     m=gap[section]<3e-3;near_sum+=float(d[section][m].sum());near_n+=int(m.sum())
-            rows.append(dict(frame=frame,center_m=pred[1].tolist(),floor_m=float(pred[1][0]-radius-t.controls[frame-1,22])))
-        ref=references[cid]
+            rows.append(dict(frame=frame,center_m=pred[1].tolist(),floor_m=float(t.floor_gap(pred,t.controls[frame-1,22]))))
+        folder = DATA / "cases" / cid
+        ref = dict(criteria=grasp_criteria(folder),
+                   command_mean=np.load(folder / "base_command_xyz_m.npy").mean(1),
+                   origin_center=t.poses[0, :3])
         result=task(rows,ref,1)
         truth=read(DATA/'cases'/cid/'source_metadata/outcome.json')['outcome']
         parts.append(dict(case=cid,near_sum=near_sum,near_n=near_n,all_sum=all_sum,all_n=all_n,
                           task=result,fem_outcome=truth,match=result['outcome']==truth))
         print('metric case done',root.parent.parent.name,root.name,cid,flush=True)
+    near_count = sum(p["near_n"] for p in parts)
     return dict(outcomes=sum(p['match'] for p in parts),
-             near_contact_node_error_mm=1000*sum(p['near_sum'] for p in parts)/sum(p['near_n'] for p in parts),
+             near_contact_node_error_mm=1000*sum(p['near_sum'] for p in parts)/near_count if near_count else None,
              all_node_error_mm=1000*sum(p['all_sum'] for p in parts)/sum(p['all_n'] for p in parts),cases=parts)
 
-def score_root(root, digest):
-    nodes = score_prediction(root, digest)
-    extra = extras(root)
+def score_root(root, digest, ids=CASES):
+    nodes = score_prediction(root, digest, ids)
+    extra = extras(root, ids)
     pred, truth, groups = [], [], {}
     net_y = []
-    for cid in CASES:
+    for cid in ids:
         force = np.load(root / cid / "force_on_sphere_N.npy")
         sofa = sofa_hold(cid)
         actual = np.stack([sofa[t] for t in HOLD])
@@ -223,9 +242,9 @@ def score_root(root, digest):
     hold = range_stats(pred, truth)
     pred, truth = np.asarray(pred), np.asarray(truth)
     contact = np.linalg.norm(truth, axis=1) > 1e-6
-    hold["mean_abs_y_mN"] = float(1e3 * np.abs((pred - truth)[contact, 1]).mean())
-    hold["mean_vector_error_mN"] = float(1e3 * np.linalg.norm((pred - truth)[contact], axis=1).mean())
-    hold["mean_abs_net_y_on_sphere_mN"] = float(np.abs(np.concatenate(net_y)).mean())
+    hold["mean_abs_y_mN"] = float(1e3 * np.abs((pred - truth)[contact, 1]).mean()) if contact.any() else None
+    hold["mean_vector_error_mN"] = float(1e3 * np.linalg.norm((pred - truth)[contact], axis=1).mean()) if contact.any() else None
+    hold["mean_abs_net_y_on_sphere_mN"] = float(np.abs(np.concatenate(net_y)).mean()) if net_y else None
     return dict(hold=hold, outcomes=nodes["outcomes"], near_contact_node_error_mm=extra["near_contact_node_error_mm"],
                 all_finger_node_error_mm=extra["all_node_error_mm"], near_face_gap_mae_um=extra["near_face_gap_mae_um"],
                 groups=groups)
@@ -234,8 +253,15 @@ if __name__ == "__main__":
     parser.add_argument("predictions", type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--dataset-protocol", type=Path, help="Use the same validation_ids as replay")
+    parser.add_argument("--split", choices=("validation", "test"), default="validation",
+                        help="test scores the dataset manifest's test IDs")
     args = parser.parse_args()
     digest = hashlib.sha256(args.checkpoint.read_bytes()).hexdigest()
-    metrics = score_root(args.predictions, digest)
+    if args.split == "test":
+        ids = read(DATA / "manifest.json")["split"]["test"]
+    else:
+        ids = load_protocol(args.dataset_protocol)["validation_ids"] if args.dataset_protocol else CASES
+    metrics = score_root(args.predictions, digest, ids)
     with args.output.open("x", encoding="utf8") as stream:
         json.dump(dict(checkpoint_sha256=digest, trained=metrics), stream, indent=2, allow_nan=False)

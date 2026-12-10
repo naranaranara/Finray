@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+from dataset_config import grasp_criteria
 from pgr.data.contracts import Normalization
 from pgr.data.sofa import inputs, file_hash, load_case, read_manifest, verify_files
 from pgr.geometry.grip import build_contact_edges
@@ -42,11 +43,12 @@ def schedule(settings):
 def load_partition(settings, split, device):
     manifest = read_manifest(DATA)
     ids = settings[f"{split}_ids"]
-    if split == "validation":
+    if split in ("validation", "test"):
         assert ids == manifest["split"][split]
     else:
-        assert len(ids) == 14 and set(ids) <= set(manifest["split"][split])
+        assert ids and len(set(ids)) == len(ids) and set(ids) <= set(manifest["split"][split])
     assert not set(settings["train_ids"]) & set(settings["validation_ids"])
+    assert not set(settings["train_ids"]) & set(settings.get("test_ids", ()))
     records = {r["condition_id"]: r for r in manifest["cases"]}
     audit = verify_files(DATA, manifest, ids)
     return {cid: load_case(DATA, records[cid], device, cache_references_on_cpu=split=="train")
@@ -76,10 +78,11 @@ def model_for(config, norm):
     return model
 
 
-def load_cases(split, device):
-    if split not in ("train", "validation"):
+def load_cases(split, device, settings=None):
+    # Test is loaded only through an explicit replay request with test_ids.
+    if split not in ("train", "validation", "test") or (split == "test" and not (settings or {}).get("test_ids")):
         raise ValueError(split)
-    cases, audit = load_partition(SPLITS, split, device)
+    cases, audit = load_partition(SPLITS if settings is None else settings, split, device)
     return cases, audit
 
 
@@ -116,7 +119,7 @@ def train_hold(model, queries, norm):
     rows = []
     for cid, query in queries.items():
         folder = DATA / "cases" / cid
-        criteria = read(folder / "source_metadata" / "common_config.json")["classification_criteria"]
+        criteria = grasp_criteria(folder)
         truth = read(folder / "source_metadata" / "outcome.json")
         center = query.problem.contact_context["sphere_reference_center_m"]
         offset = query.problem.X[query.sphere].double().mean(0) - center

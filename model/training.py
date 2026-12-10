@@ -4,16 +4,51 @@ from time import perf_counter
 import numpy as np
 import torch
 import base
+from object_surface import mesh_spec
 from pgr.data.grip import ensure_reference
+from pgr.data.contracts import Normalization
 from pgr.losses.pgr import prepare_pgr_loss, prepared_pgr_loss
 
 OUT = base.OUT
 DEVICE = "cuda:0"
 CHECKPOINTS = (4200, 14000, 28000, 42000)
 
-def plan_for(seed):
-    plan = base.schedule(dict(base.SPLITS, seed=seed, updates=1400))
-    if seed == 11 and plan != base.read(base.OUT / 'training_plan.json')['rows']:
+
+def cup_normalization(cases):
+    """Fit the surface adapter's state and control scales on cup TRAIN frames."""
+    count, mean, m2 = 0, np.zeros(6), np.zeros(6)
+    controls = []
+    for cid, case in cases.items():
+        raw = case.metadata["arrays"]
+        if raw.record["split"] != "train" or raw.record["object_surface"]["kind"] != "cup":
+            raise ValueError(f"Unexpected normalization input: {cid}")
+        q, v = raw.state_arrays(0)
+        for frame in range(raw.frames):
+            if frame:
+                previous = q
+                q = raw.positions(frame)
+                v = (q - previous) / raw.record["dt_s"]
+            values = np.concatenate((q, v), axis=1).astype(np.float64)
+            average = values.mean(0)
+            delta = average - mean
+            size = len(values)
+            values -= average
+            total = count + size
+            m2 += np.einsum("ij,ij->j", values, values) + delta**2 * (count * size / total)
+            mean += delta * (size / total)
+            count = total
+        controls.append(np.asarray(raw.arrays["controls"], dtype=np.float32).astype(np.float64))
+    graph = np.concatenate(controls)
+    std = np.r_[np.sqrt(np.maximum(m2 / count, 0)), np.zeros(3)]
+    gm, gs = graph.mean(0), graph.std(0)
+    std[std < 1e-8], gs[gs < 1e-8] = 1., 1.
+    arrays = [np.r_[mean, np.zeros(3)], std, np.zeros(3), np.ones(3), gm, gs]
+    return Normalization([torch.as_tensor(a, dtype=torch.float32) for a in arrays],
+                         "finray_sofa_surface_v1").validate()
+
+def plan_for(seed, settings):
+    plan = base.schedule(dict(settings, seed=seed, updates=100*len(settings["train_ids"])))
+    if seed == 11 and settings["train_ids"] == base.SPLITS["train_ids"] and plan != base.read(base.OUT / 'training_plan.json')['rows']:
         raise ValueError('The seed 11 query order differs from the frozen plan')
     return plan
 
@@ -35,8 +70,8 @@ def prepare_endpoint(case, norm, index, config):
         lambda_prg=config["lambda_prg"],
     )
 
-def train(seed, dest, source, query_factory, load_tables, start=0):
-    arm = "G_equilibrium_quadratic_full"
+def train(seed, dest, source, query_factory, load_tables, start=0, settings=None,
+          arm="G_equilibrium_quadratic_full", tables_manifest=None, projection_training="on"):
     if start:
         if start not in CHECKPOINTS[:-1]:
             raise ValueError(f"No remaining scheduled training after update {start}")
@@ -61,21 +96,41 @@ def train(seed, dest, source, query_factory, load_tables, start=0):
         raise ValueError("Adam step does not match the resume checkpoint")
     if not start and optimizer.state:
         raise ValueError("Expected a fresh Adam state at update 0")
-    cases, audit = base.load_cases("train", DEVICE)
+    settings = base.SPLITS if settings is None else settings
+    cases, audit = base.load_cases("train", DEVICE, settings)
+    if not start and settings.get("object_class") == "rigid_cup":
+        norm = cup_normalization(cases).to(DEVICE)
     tables = load_tables(DEVICE)
     queries = query_factory(cases, norm, tables)
-    plan = plan_for(seed)
+    plan = plan_for(seed, settings)
     # Retain only prepared supervision across plan cycles. The dense references
     # are needed once per query and the normal small device window can evict them.
     for case in cases.values():
         case.references.host = None
     loss_cache = {}
-    setup = dict(arm=arm, seed=seed, input_audit=audit,
+    setup = dict(arm=arm, seed=seed, input_audit=audit, splits=settings,
+                 object_surfaces={cid:q.surface_spec for cid,q in queries.items()},
+                 pi={cid:q.pi_row for cid,q in queries.items()},
                  cache=dict(device_resident=True, representation="prepared_pgr_supervision", queries=len(plan)),
-                 protocol_sha256=base.file_hash(OUT / "protocol.json"), source_checkpoint_sha256=seal["checkpoint_sha256"],
+                 protocol_sha256=(base.file_hash(OUT / "protocol.json") if settings == base.SPLITS else
+                                  base.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()), source_checkpoint_sha256=seal["checkpoint_sha256"],
                  code_sha256=base.file_hash(Path(__file__)), base_code_sha256=base.file_hash(Path(base.__file__)),
-                 tables_manifest=json.loads((OUT / "tables_manifest.json").read_text(encoding="utf-8")))
+                 tables_manifest=json.loads(Path(tables_manifest or OUT / "tables_manifest.json").read_text(encoding="utf-8")),
+                 projection_training=projection_training)
+    if settings.get("object_class") == "rigid_cup":
+        setup["normalization_train_ids"] = settings["train_ids"]
     if start:
+        original = base.read(dest / "setup.json")
+        previous = original.get("object_surfaces", {})
+        # Older mesh runs omitted the default tessellation from the stored spec.
+        # A stored "sphere" denotes the historical analytic training path.
+        same_surfaces = previous.keys() == queries.keys() and all(
+            spec["kind"] != "sphere"
+            and mesh_spec(spec, queries[cid].raw[0, 18]) == queries[cid].surface_spec
+            for cid, spec in previous.items()
+        )
+        if not same_surfaces or original.get("splits", base.SPLITS) != settings:
+            raise ValueError("Resume requires the original object surfaces and dataset split")
         resume_setup = dest / f"resume_{start:06d}_{CHECKPOINTS[-1]:06d}.json"
         if resume_setup.exists():
             raise FileExistsError(resume_setup)
@@ -123,13 +178,13 @@ def train(seed, dest, source, query_factory, load_tables, start=0):
                 print(arm, seed, update, f"{perf_counter() - begin:.1f}s", flush=True)
 
 @torch.no_grad()
-def replay(folder, replay_folder, query_factory, load_tables, update=42000):
+def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation"):
     model, norm, _, seal = base.restore(folder, update, DEVICE)
     model.eval().requires_grad_(False)
-    cases, audit = base.load_cases("validation", DEVICE)
+    cases, audit = base.load_cases(split, DEVICE, settings)
     queries = query_factory(cases, norm, load_tables(DEVICE))
     code_sha256 = base.file_hash(Path(__file__))
-    dest = replay_folder / "validation" / f"update_{update:06d}"
+    dest = replay_folder / split / f"update_{update:06d}"
     for cid, query in queries.items():
         case_folder = dest / cid
         if (case_folder / "rollout.json").exists():
@@ -148,7 +203,7 @@ def replay(folder, replay_folder, query_factory, load_tables, update=42000):
         assert np.isfinite(q).all() and np.isfinite(rotations).all() and np.isfinite(forces).all()
         for array in (q, rotations, forces):
             array.flush()
-        record = dict(count=650, frame_step=1, sequential_feedback=0, numeric_rescues=0, case=cid,
+        record = dict(object_surface=query.surface_spec, pi=query.pi_row, count=650, frame_step=1, sequential_feedback=0, numeric_rescues=0, case=cid,
                       checkpoint_sha256=seal["checkpoint_sha256"], decoder_sha256=code_sha256,
                       loop_seconds=perf_counter() - begin)
         (case_folder / "rollout.tmp").write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")

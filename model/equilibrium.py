@@ -18,26 +18,8 @@ class Patch:
     weights: torch.Tensor
     geo: torch.Tensor
     stiffness_z: torch.Tensor
-
-
-def r2_magnitude(start, response, radius, supported):
-    a = response.square().sum(1)
-    b = (start * response).sum(1)
-    c = start.square().sum(1) - radius ** 2
-    active = (c < 0) & (a > 0) & supported
-    disc = torch.where(active, b.square() - a * c, 1.)
-    roots = torch.where(active, (disc.sqrt() - b) / torch.where(active, a, 1.), 0.)
-    magnitude, limit = roots.max(0)
-    return magnitude, limit, active
-
-
-def z_stiffness(start, response, normal, magnitude, limit, active):
-    # Differentiate |x + lambda U - center| = R at the limiting node with
-    # patch and normal fixed. Each Newton step then updates both.
-    radial = start[limit] + magnitude * response[limit]
-    denom = radial.dot(response[limit])
-    moving = active[limit] & (denom.abs() > 1e-15)
-    return torch.where(moving, normal[2] * radial[2] / torch.where(moving, denom, 1.), 0.)
+    arm: torch.Tensor | None = None
+    valid: bool = True
 
 
 class ContactSurface:
@@ -49,7 +31,6 @@ class ContactSurface:
         # bounds |u_node| per N, including off-diagonal compliance entries.
         upper = torch.maximum(self.G.amax(1), -self.G.amin(1))
         self.bound = (3 ** 0.5) * upper.reshape(-1, 3).norm(dim=1)
-        self.cached = None
 
     def dofs(self, nodes):
         return (3 * nodes[:, None] + self.axes).flatten()
@@ -59,138 +40,95 @@ class ContactSurface:
             sub = self.G.index_select(1, cols)
         else:
             sub = self.G[self.dofs(rows)[:, None], cols]
-        return (sub @ (weights[:, None] * force).flatten()).reshape(-1, 3)
-
-    def patch(self, center, radius):
-        ds = self.sag - center
-        sag_dist = ds.norm(dim=1)
-        nodes = ((1 - (sag_dist - radius).clamp_min(0) / PATCH) > 0).nonzero().flatten()
-        relative = ds[nodes]
-        for step in range(UPDATES + 1):
-            if len(nodes) == 0:
-                return Patch(nodes, sag_dist[:0], center.new_zeros(3), center.new_zeros(()))
-            dist = relative.norm(dim=1)
-            w = (1 - (dist - radius).clamp_min(0) / PATCH).clamp(0, 1)
-            weights = w / w.sum()
-            normal = (relative * (weights / dist)[:, None]).sum(0)
-            normal = normal / normal.norm()
-            cols = self.dofs(nodes)
-            response = self.displacement(nodes, cols, weights, normal)
-            start = ds[nodes]
-            magnitude, limit, active = r2_magnitude(start, response, radius, True)
-            if step == UPDATES:
-                stiffness = z_stiffness(start, response, normal, magnitude, limit, active)
-                return Patch(nodes, weights, magnitude * normal, stiffness)
-            # An excluded node cannot enter the next patch by the triangle
-            # inequality. Include roundoff slack, then apply the exact cutoff.
-            near = (sag_dist <= radius + PATCH + self.bound * magnitude.detach() + 1e-7).nonzero().flatten()
-            relative = ds[near] + magnitude * self.displacement(near, cols, weights, normal)
-            keep = (1 - (relative.norm(dim=1) - radius).clamp_min(0) / PATCH) > 0
-            nodes, relative = near[keep], relative[keep]
-
-    @torch.no_grad()
-    def neighborhood(self, center, radius):
-        cached = self.cached
-        if cached is None or cached.radius != radius or (cached.anchor - center).norm() > Neighborhood.REUSE:
-            self.cached = Neighborhood(self, center, radius)
-        return self.cached
-
-
-class Neighborhood:
-    """Reuse a small compliance block across bracket endpoints and Newton steps.
-
-    Every proposed load is checked on omitted nodes that could reach the
-    patch. A changed support or exceeded load bound takes the full search.
-    """
-
-    REUSE = 0.5e-3
-    LOAD_BOUND = 0.060  # N, a fast-path bound only
-
-    def __init__(self, surface, anchor, radius):
-        self.surface, self.anchor, self.radius = surface, anchor.detach().clone(), radius
-        gap = (surface.sag - anchor).norm(dim=1) - radius
-        margin = PATCH + BRACKET + self.REUSE + 1e-7
-        core = gap <= margin + 1e-3
-        self.nodes = core.nonzero().flatten()
-        outer = (~core) & (gap <= margin + surface.bound * self.LOAD_BOUND)
-        outside = outer.nonzero().flatten()
-        self.sag = surface.sag[self.nodes]
-        self.outside = surface.sag[outside]
-        cols = surface.dofs(self.nodes)
-        self.G = surface.G[cols[:, None], cols]
-        self.check_G = surface.G[surface.dofs(outside)[:, None], cols]
-
-    def patch(self, center, radius):
-        ds = self.sag - center
-        relative = ds
-        loads, magnitudes = [], []
-        live = center.new_ones((), dtype=torch.bool)
-        for step in range(UPDATES + 1):
-            dist = relative.norm(dim=1)
-            w = live * (1 - (dist - radius).clamp_min(0) / PATCH).clamp(0, 1)
-            live = w.sum() > 0
-            weights = w / w.sum().clamp_min(1e-30)
-            normal = ((weights / dist.clamp_min(1e-20))[:, None] * relative).sum(0)
-            normal = normal / normal.norm().clamp_min(1e-20)
-            load = (weights[:, None] * normal).flatten()
-            response = (self.G @ load).reshape(-1, 3)
-            magnitude, limit, active = r2_magnitude(ds, response, radius, w > 0)
-            if step < UPDATES:
-                relative = ds + magnitude * response
-                loads.append((magnitude * load).detach())
-                magnitudes.append(magnitude.detach())
-        with torch.no_grad():
-            move = (self.check_G @ torch.stack(loads, dim=1)).reshape(len(self.outside), 3, UPDATES)
-            outside_dist = ((self.outside - center)[:, :, None] + move).norm(dim=1)
-            missed = (outside_dist <= radius + PATCH + 1e-7).any()
-            unsafe = (torch.stack(magnitudes) > self.LOAD_BOUND).any() | missed
-        if unsafe:
-            return self.surface.patch(center, radius)
-        stiffness = z_stiffness(ds, response, normal, magnitude, limit, active)
-        indices = (w > 0).nonzero().flatten()
-        return Patch(self.nodes[indices], weights[indices], magnitude * normal, stiffness)
-
+        load = (weights[:, None] * force).flatten()
+        return (sub.to(load.dtype) @ load).reshape(-1, 3)
 
 def z_shift(z):
     return torch.stack((torch.zeros_like(z), torch.zeros_like(z), z))
 
 
-def patches_at(surfaces, center, commands, radius):
-    return [s.patch(center - command, radius) for s, command in zip(surfaces, commands)]
+def patches_at(surfaces, center, commands, shape):
+    center = center.double()
+    return [s.patch(center - command, shape) for s, command in zip(surfaces, commands)]
 
 
 @torch.no_grad()
-def solve(surfaces, center, commands, radius, original, residual_z):
-    def evaluate(z):
-        patches = patches_at(surfaces, center + z_shift(z), commands, radius)
-        return patches, patches[0].geo[2] + patches[1].geo[2] + residual_z
+def solve(surfaces, center, commands, shape, original, residual_z):
+    def sample(z, patches):
+        if not all(p.valid for p in patches):
+            return z, patches, z.new_full((), torch.nan), False
+        value = patches[0].geo[2] + patches[1].geo[2] + residual_z
+        supported = torch.isfinite(value) and all(len(p.nodes) and p.geo.norm() > 0 for p in patches)
+        return z, patches, value, supported
 
-    z = center.new_zeros(())
-    initial_value = original[0].geo[2] + original[1].geo[2] + residual_z
-    if initial_value == 0:
-        return z, original, "balanced"
-    lo, hi = z - BRACKET, z + BRACKET
-    low, flo = evaluate(lo)
-    high, fhi = evaluate(hi)
-    if flo * fhi > 0:
-        return z, original, "no_bracket"
-    if flo == 0:
-        return lo, low, "boundary"
-    if fhi == 0:
-        return hi, high, "boundary"
-    patches = original
-    value = initial_value
-    for _ in range(30):
-        if value.abs() <= FORCE_TOL:
-            return z, patches, "balanced"
-        if flo * value > 0:
-            lo, flo = z, value
-        else:
-            hi = z
+    def evaluate(z):
+        return sample(z, patches_at(surfaces, center + z_shift(z), commands, shape))
+
+    def converged(point):
+        return point[3] and point[2].abs() <= FORCE_TOL
+
+    def accepted(point):
+        z, patches = point[:2]
+        return z, patches, "boundary" if abs(float(z)) >= float(z.new_tensor(BRACKET)) else "balanced"
+
+    def newton(point):
+        z, patches, value, _ = point
         slope = patches[0].stiffness_z + patches[1].stiffness_z
-        proposal = z - value / slope
-        z = torch.where((proposal > lo) & (proposal < hi), proposal, (lo + hi) / 2)
-        patches, value = evaluate(z)
-    if value.abs() <= FORCE_TOL:
-        return z, patches, "balanced"
-    return center.new_zeros(()), original, "unconverged"
+        if not torch.isfinite(slope) or slope.abs() <= 1e-8:
+            return None
+        return z - value / slope
+
+    center = center.double()
+    zero = center.new_zeros(())
+    initial = sample(zero, original)
+    if converged(initial):
+        return accepted(initial)
+    samples = [initial]
+    proposal = newton(initial) if initial[3] else None
+    if proposal is not None and 0 < proposal.abs() <= BRACKET:
+        trial = evaluate(proposal)
+        if converged(trial):
+            return accepted(trial)
+        samples.append(trial)
+
+    def refine(lo, hi):
+        for _ in range(30):
+            best = min((lo, hi), key=lambda p: abs(float(p[2])))
+            z = newton(best) if best[3] else None
+            if z is None or not lo[0] < z < hi[0]:
+                z = (lo[0] + hi[0]) / 2
+            if not lo[0] < z < hi[0]:
+                break
+            trial = evaluate(z)
+            if converged(trial):
+                return trial
+            if trial[2] == 0 or not torch.isfinite(trial[2]):
+                break
+            if trial[2]*lo[2] > 0:
+                lo = trial
+            else:
+                hi = trial
+        return None
+
+    tried = set()
+    width = 0.
+    while True:
+        if width:
+            for sign in (-1, 1):
+                trial = evaluate(zero.new_tensor(sign * width))
+                if converged(trial):
+                    return accepted(trial)
+                samples.append(trial)
+        ordered = sorted(samples, key=lambda p: float(p[0]))
+        intervals = ((a,b) for a,b in zip(ordered, ordered[1:]) if a[2]*b[2] < 0)
+        for a,b in sorted(intervals, key=lambda ab: max(abs(float(p[0])) for p in ab)):
+            key = (float(a[0]), float(b[0]))
+            if key not in tried:
+                tried.add(key)
+                root = refine(a,b)
+                if root is not None:
+                    return accepted(root)
+        if width == BRACKET:
+            break
+        width = min(2 * width, BRACKET) if width else .05e-3
+    return zero, original, "unconverged" if tried else "no_bracket"

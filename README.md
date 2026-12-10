@@ -1,10 +1,10 @@
 # Fin Ray grasp prediction
 
-The model predicts both finger contact forces and deformed finger surfaces during a rigid-sphere grasp. It forms a load from the geometric contact estimate and the network's learned residual. When both fingers contact a lifted sphere and the Z equilibrium solver returns a usable solution, the decoder projects the loads onto the supported force and moment balance constraints. A second-order expansion around each finger's gravity-sag configuration maps those loads to surface displacements. The same decoder runs during training and inference. Training uses the PGR position loss. SOFA contact forces are used for validation.
+The model predicts finger contact forces and deformed finger surfaces during a rigid-object grasp. Spheres and hollow cups use the same triangle-mesh contact decoder during training and inference. Each finger load combines a geometric contact estimate with a learned residual. When both fingers support a lifted object and the closing-axis equilibrium solve succeeds, the decoder projects the loads onto the supported force and moment balance constraints. A second-order expansion around each finger's gravity-sag configuration maps those loads to surface displacements. Training uses the PGR position loss. SOFA contact forces are evaluation labels.
 
-## Validation
+## Published sphere checkpoints
 
-Each seed used 42,000 updates on 14 training conditions. Each checkpoint was evaluated on the same eight validation conditions, with 650 queries per condition.
+The three released checkpoints and the metrics below come from the analytic-sphere decoder. Each seed used 42,000 updates on 14 training conditions and was evaluated on eight validation conditions, with 650 queries per condition. Replaying these weights on the current mesh decoder is a new evaluation. The [original code and results](https://github.com/naranaranara/Finray/tree/188e5592fc0da7fad93917379472f60ff56bcc1b) remain available for reproduction.
 
 | Seed | Grip error | Force vector error (mN) | Y force MAE (mN) | Near-contact node MAE (µm) | False force (mN) | Grasp outcomes |
 |---|---:|---:|---:|---:|---:|---:|
@@ -24,7 +24,7 @@ python model/run.py replay --seed 11 --surface-dir data/tables --quadratic-dir d
 python model/score.py predictions/seed_11/validation/update_042000 --checkpoint checkpoints/seed_11/update_042000.pt --output scores_11.json
 ```
 
-For a matched training run, supply the seed's step-zero initialization. Use a new output directory.
+For a sphere-mesh training run, supply the seed's step-zero initialization and a new output directory. The [input guide](docs/FINRAY_SOFA_DATA.md) also gives the cup training and replay commands.
 
 ```sh
 python model/run.py train --seed 11 --init-dir data/initial/seed_11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output training/seed_11
