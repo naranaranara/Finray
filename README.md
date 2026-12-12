@@ -1,5 +1,13 @@
 # Fin Ray grasp prediction
 
+## Current sphere model
+
+The contact GNN advances both deformable fingers and the rigid sphere in 10 ms steps. It predicts a local displacement correction at each candidate finger contact, then solves finger and floor contact impulses together. Sustained supported grasps use the matching seed's projected force prediction. The release includes inference code and paired checkpoints for seeds 11, 23 and 47.
+
+See the [replay instructions and validation results](docs/CONTACT_ROLLOUT.md). The three seeds reproduced the first weak contact and release in the reported validation case and predicted the subsequent recontact 150–190 ms early.
+
+## Mesh decoder
+
 The model predicts finger contact forces and deformed finger surfaces during a rigid-object grasp. Spheres and hollow cups use the same triangle-mesh contact decoder during training and inference. Each finger load combines a geometric contact estimate with a learned residual. When both fingers support a lifted object and the closing-axis equilibrium solve succeeds, the decoder projects the loads onto the supported force and moment balance constraints. A second-order expansion around each finger's gravity-sag configuration maps those loads to surface displacements. Training uses the PGR position loss. SOFA contact forces are evaluation labels.
 
 ## Published sphere checkpoints

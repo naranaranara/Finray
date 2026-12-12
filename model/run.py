@@ -50,13 +50,32 @@ def main():
                         help="SHA-256 manifest of the mechanics tables (defaults to model/tables_manifest.json)")
     parser.add_argument("--projection-training", choices=("on", "off"), default="on",
                         help="off trains the comparison arm: Z balance only, full projection at inference")
+    parser.add_argument("--quadratic", choices=("on", "off"), default="on",
+                        help="off uses the linear sag-state shape response (ablation)")
+    parser.add_argument("--split-tail", action="store_true",
+                        help="Train with four shared blocks and separate two-block force and pose tails")
+    parser.add_argument("--contact-energy", choices=("off", "graph", "points"), default="off",
+                        help="Use a learned axial contact law instead of R2 (default off)")
+    parser.add_argument("--energy-weights", type=Path,
+                        help="Matching pilot encoder weights for initialization or frozen validation")
     parser.add_argument("--arm", default="G_equilibrium_quadratic_full", help="Label stored in setup.json")
+    parser.add_argument("--sag-profile", type=Path,
+                        help="Training-only JSON with time_s and fraction for unloaded sag. Stored in checkpoint.")
     parser.add_argument("--checkpoints", help="Comma-separated update schedule overriding 4200,14000,28000,42000 (smoke tests)")
     parser.add_argument("--update", type=int, help="Replay this checkpoint (defaults to the last scheduled update)")
     parser.add_argument("--split", choices=("validation", "test"), default="validation", help="Replay split")
     parser.add_argument("--approve-test", action="store_true", help="Required for a test-split replay")
     parser.add_argument("--telemetry", type=Path, help="Replay only: write per-query equilibrium/projection CSV")
     args = parser.parse_args()
+    if args.sag_profile and args.command != "train":
+        parser.error("Replay uses the sag profile stored in the checkpoint")
+    if args.command == "replay" and args.contact_energy != "off" and (
+            args.split != "validation" or not args.energy_weights):
+        parser.error("An external energy encoder requires validation replay and --energy-weights")
+    if args.energy_weights and args.contact_energy == "off":
+        parser.error("--energy-weights requires --contact-energy graph or points")
+    if args.command == "replay" and args.split_tail:
+        parser.error("Replay reads the branch structure from the checkpoint. Omit --split-tail.")
     if args.checkpoints:
         training.CHECKPOINTS = tuple(int(x) for x in args.checkpoints.split(","))
         if list(training.CHECKPOINTS) != sorted(set(training.CHECKPOINTS)) or training.CHECKPOINTS[0] < 1:
@@ -75,7 +94,8 @@ def main():
                      manifest_path=args.tables_manifest)
     queries = partial(make_queries, quadratic_dir=args.quadratic_dir, object_surfaces=surfaces,
                       tables_manifest=args.tables_manifest,
-                      project_in_training=args.projection_training == "on")
+                      project_in_training=args.projection_training == "on",
+                      quadratic=args.quadratic == "on")
     torch.set_num_threads(2)
     with threadpool_limits(limits=1):
         if args.command == "train":
@@ -83,14 +103,19 @@ def main():
                 parser.error("training requires --init-dir")
             training.train(args.seed, args.output, args.init_dir, queries, tables, settings=settings,
                            arm=args.arm, tables_manifest=args.tables_manifest,
-                           projection_training=args.projection_training)
+                           projection_training=args.projection_training, quadratic=args.quadratic,
+                           split_tail=args.split_tail, contact_energy=args.contact_energy,
+                           energy_weights=args.energy_weights,
+                           sag_profile=base.read(args.sag_profile) if args.sag_profile else None)
         else:
             if args.output.exists():
                 parser.error("--output must be a new directory for each replay")
             folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
             update = args.update or training.CHECKPOINTS[-1]
+            replay = partial(training.replay, update=update, settings=settings, split=args.split,
+                             contact_energy=args.contact_energy, energy_weights=args.energy_weights)
             if args.telemetry is None:
-                training.replay(folder, args.output, queries, tables, update=update, settings=settings, split=args.split)
+                replay(folder, args.output, queries, tables)
                 return
             import csv
             with args.telemetry.open("x", newline="", encoding="utf-8") as stream:
@@ -100,7 +125,7 @@ def main():
                                  "load_left_mN", "load_right_mN", "projection_change_left_mN",
                                  "projection_change_right_mN"))
                 logged = partial(queries, writer=writer, phase=args.split)
-                training.replay(folder, args.output, logged, tables, update=update, settings=settings, split=args.split)
+                replay(folder, args.output, logged, tables)
 
 
 if __name__ == "__main__":

@@ -71,7 +71,12 @@ def prepare_endpoint(case, norm, index, config):
     )
 
 def train(seed, dest, source, query_factory, load_tables, start=0, settings=None,
-          arm="G_equilibrium_quadratic_full", tables_manifest=None, projection_training="on"):
+          arm="G_equilibrium_quadratic_full", tables_manifest=None, projection_training="on", quadratic="on",
+          split_tail=False, contact_energy="off", energy_weights=None, sag_profile=None):
+    settings = base.SPLITS if settings is None else settings
+    kind = "cup" if settings.get("object_class") == "rigid_cup" else "sphere"
+    if energy_weights is not None and (start or contact_energy == "off"):
+        raise ValueError("Energy weights require a new energy training run")
     if start:
         if start not in CHECKPOINTS[:-1]:
             raise ValueError(f"No remaining scheduled training after update {start}")
@@ -85,23 +90,52 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
         trace = dest / "training.jsonl"
     model, norm, payload, seal = base.restore(source, start, DEVICE)
     config = payload["resolved_config"]
+    if sag_profile is not None:
+        if start and config.get("sag_profile") != sag_profile:
+            raise ValueError("Resume requires the original sag profile")
+        config = dict(config, sag_profile=sag_profile)
     if config["seed"] != seed:
         raise ValueError("Initialization seed differs from the requested training seed")
     verify_pgr_config(config)
     if not start and base.parameter_digest(model) != base.read(source / "setup.json")["initial_digest"]:
         raise ValueError("Initial parameters do not match the seed's recorded digest")
+    if start and config.get("split_tail", False) != split_tail:
+        raise ValueError("Resume requires the original split_tail setting")
+    if start and (config.get("contact_energy", "off") != contact_energy
+                  or config.get("energy_geometry", kind) != kind):
+        raise ValueError("Resume requires the original energy mode and geometry")
+    opt_state = payload["optimizer_state"]
+    if not start and split_tail:
+        if opt_state["state"] or len(opt_state["param_groups"]) != 1:
+            raise ValueError("Splitting requires a fresh single-group Adam initialization")
+        model.split_force_tail()
+        config = dict(config, split_tail=True)
+        # Keep the source optimizer options and bind the enlarged parameter list.
+        opt_state["param_groups"][0]["params"] = list(range(sum(1 for _ in model.parameters())))
+    if not start and contact_energy != "off":
+        from contact_energy import attach
+        if opt_state["state"] or len(opt_state["param_groups"]) != 1:
+            raise ValueError("Energy initialization requires fresh single-group Adam")
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            attach(model, kind, contact_energy, energy_weights)
+        config = dict(config, contact_energy=contact_energy, energy_geometry=kind,
+                      energy_init_sha256=base.file_hash(energy_weights) if energy_weights else None)
+        opt_state["param_groups"][0]["params"] = list(range(sum(1 for _ in model.parameters())))
     optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
-    optimizer.load_state_dict(payload["optimizer_state"])
+    optimizer.load_state_dict(opt_state)
     if start and max((int(state["step"]) for state in optimizer.state.values()), default=-1) != start:
         raise ValueError("Adam step does not match the resume checkpoint")
     if not start and optimizer.state:
         raise ValueError("Expected a fresh Adam state at update 0")
-    settings = base.SPLITS if settings is None else settings
     cases, audit = base.load_cases("train", DEVICE, settings)
     if not start and settings.get("object_class") == "rigid_cup":
         norm = cup_normalization(cases).to(DEVICE)
     tables = load_tables(DEVICE)
     queries = query_factory(cases, norm, tables)
+    if "sag_profile" in config:
+        for query in queries.values():
+            query.set_sag_profile(config["sag_profile"])
     plan = plan_for(seed, settings)
     # Retain only prepared supervision across plan cycles. The dense references
     # are needed once per query and the normal small device window can evict them.
@@ -116,7 +150,12 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                                   base.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()), source_checkpoint_sha256=seal["checkpoint_sha256"],
                  code_sha256=base.file_hash(Path(__file__)), base_code_sha256=base.file_hash(Path(base.__file__)),
                  tables_manifest=json.loads(Path(tables_manifest or OUT / "tables_manifest.json").read_text(encoding="utf-8")),
-                 projection_training=projection_training)
+                 projection_training=projection_training, quadratic=quadratic, split_tail=split_tail)
+    if contact_energy != "off":
+        setup.update(contact_energy=contact_energy, energy_geometry=kind,
+                     energy_init_sha256=config.get("energy_init_sha256"))
+    if "sag_profile" in config:
+        setup["sag_profile"] = config["sag_profile"]
     if settings.get("object_class") == "rigid_cup":
         setup["normalization_train_ids"] = settings["train_ids"]
     if start:
@@ -178,11 +217,30 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                 print(arm, seed, update, f"{perf_counter() - begin:.1f}s", flush=True)
 
 @torch.no_grad()
-def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation"):
-    model, norm, _, seal = base.restore(folder, update, DEVICE)
+def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation",
+           contact_energy="off", energy_weights=None):
+    model, norm, payload, seal = base.restore(folder, update, DEVICE)
+    if contact_energy != "off" or energy_weights is not None:
+        if split != "validation" or energy_weights is None or contact_energy == "off":
+            raise ValueError("External energy weights require a mode and validation replay")
+        from contact_energy import attach
+        kind = "cup" if (settings or {}).get("object_class") == "rigid_cup" else "sphere"
+        attach(model, kind, contact_energy, energy_weights)
+    extra = {}
+    if hasattr(model, "contact_energy"):
+        import contact_energy as energy_module
+        extra = dict(contact_energy=model.model_config["contact_energy"],
+                     energy_geometry=model.contact_energy.kind,
+                     energy_code_sha256=base.file_hash(Path(energy_module.__file__)),
+                     external_energy_sha256=base.file_hash(energy_weights) if energy_weights else None)
     model.eval().requires_grad_(False)
     cases, audit = base.load_cases(split, DEVICE, settings)
     queries = query_factory(cases, norm, load_tables(DEVICE))
+    if "sag_profile" in payload["resolved_config"]:
+        profile = payload["resolved_config"]["sag_profile"]
+        for query in queries.values():
+            query.set_sag_profile(profile)
+        extra["sag_profile"] = profile
     code_sha256 = base.file_hash(Path(__file__))
     dest = replay_folder / split / f"update_{update:06d}"
     for cid, query in queries.items():
@@ -205,7 +263,7 @@ def replay(folder, replay_folder, query_factory, load_tables, update=42000, sett
             array.flush()
         record = dict(object_surface=query.surface_spec, pi=query.pi_row, count=650, frame_step=1, sequential_feedback=0, numeric_rescues=0, case=cid,
                       checkpoint_sha256=seal["checkpoint_sha256"], decoder_sha256=code_sha256,
-                      loop_seconds=perf_counter() - begin)
+                      loop_seconds=perf_counter() - begin, **extra)
         (case_folder / "rollout.tmp").write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")
         (case_folder / "rollout.tmp").rename(case_folder / "rollout.json")
         print("Fin Ray", update, cid, f"{record['loop_seconds']:.1f}s", flush=True)

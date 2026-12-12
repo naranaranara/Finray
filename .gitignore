@@ -10,4 +10,8 @@ __pycache__/
 /data/
 /predictions/
 /training/
+/model/contact_rollout/build/
+!/checkpoints/contact_rollout/seed_*/contact.pt
+!/checkpoints/contact_rollout/seed_*/update_004200.pt
+!/model/contact_rollout/boundary_commands.npz
 *.egg-info/

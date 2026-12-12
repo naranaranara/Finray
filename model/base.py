@@ -75,6 +75,11 @@ def model_for(config, norm):
     model.node_norms = nn.ModuleList(LiftFiLM(norm_layer, width) for norm_layer in model.node_norms)
     model.to(norm.values[0].device)
     model.model_config["matched_lift_film"] = True
+    if config.get("split_tail", False):
+        model.split_force_tail()
+    if config.get("contact_energy", "off") != "off":
+        from contact_energy import attach
+        attach(model, config["energy_geometry"], config["contact_energy"])
     return model
 
 

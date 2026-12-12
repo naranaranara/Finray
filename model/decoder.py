@@ -1,4 +1,6 @@
+from copy import copy
 from dataclasses import replace
+import numpy as np
 import torch
 from mesh_contact import MeshFinger
 import base
@@ -106,10 +108,33 @@ class FullQueries(base.MatchedQueries):
         self.last_forces = None
         self.surfaces = [t["surface"] for t in tables]
         self.curvatures = [t["quadratic"] for t in tables]
+        self.sag_fraction = None
+
+    def set_sag_profile(self, profile):
+        time = np.asarray(profile["time_s"], dtype=float)
+        fraction = np.asarray(profile["fraction"], dtype=float)
+        if (time.ndim != 1 or time.size < 2 or time.shape != fraction.shape
+                or not np.isfinite(time).all() or not np.isfinite(fraction).all()
+                or time[0] != 0 or fraction[0] != 0 or fraction[-1] != 1
+                or np.any(np.diff(time) <= 0)):
+            raise ValueError("Expected an ordered rest-to-settled sag profile in seconds")
+        self.sag_fraction = np.interp(self.durations, time, fraction).tolist()
+        self.rest_surfaces = [self.problem.X[f["obs"]] - offset
+                              for f, offset in zip(self.fingers, self.finger_offsets)]
+
+    def surfaces_at(self, index):
+        if self.sag_fraction is None or self.sag_fraction[index] == 1.:
+            return self.surfaces
+        surfaces = []
+        for settled, rest in zip(self.surfaces, self.rest_surfaces):
+            surface = copy(settled)
+            surface.sag = torch.lerp(rest, settled.sag, self.sag_fraction[index])
+            surfaces.append(surface)
+        return surfaces
 
     def predict(self, model, norm, index):
         context = self.conditioning[index]
-        for stage in (model.input_norm, *model.node_norms):
+        for stage in (model.input_norm, *model.node_norms, *model.force_norms):
             stage.lift_inputs = context
         condition = replace(self.conditions[index], graph_features=self.raw[index], dt=self.durations[index])
         # Every node sees the same query. Encode it once and let the GNN
@@ -128,7 +153,8 @@ class FullQueries(base.MatchedQueries):
         if self.offset[index]:
             sphere = sphere + sphere.new_tensor([self.offset[index], 0., 0.])
         point = (self.initial.q + condition.dt * self.initial.velocity).clone()
-        sphere, responses = self.contact_geometry(sphere, output, index, rotation)
+        sphere, responses = self.contact_geometry(
+            sphere, output, index, rotation, getattr(model, "contact_energy", None))
         point.index_copy_(0, self.sphere, sphere)
         forces = []
         for finger, (shape, F) in zip(self.fingers, responses):
@@ -139,14 +165,7 @@ class FullQueries(base.MatchedQueries):
         return replace(self.initial, q=point, object_rotation=rotation,
                        velocity=(point - self.initial.q) / condition.dt)
 
-    def contact_geometry(self, sphere, output, index, rotation):
-        center = sphere.double().mean(0) - rotation @ self.cloud_offset
-        commands = self.raw[index, 9:15].reshape(2, 3) + self.finger_offsets
-        orientation = rotation @ self.rest_rotation
-        closing = torch.zeros_like(commands)
-        closing[:, 2] = self.delta[index, :, 2]
-        geom = [MeshFinger(surface, self.object_mesh, center - cmd, orientation, stroke)
-                for surface, cmd, stroke in zip(self.surfaces, commands, closing)]
+    def r2_loads(self, geom, center, commands, orientation, output):
         with torch.no_grad():
             old = E.patches_at(geom, center, commands, orientation)
             eligible = bool(center[0] - self.rest_com[0] > E.LIFT) and all(
@@ -163,10 +182,34 @@ class FullQueries(base.MatchedQueries):
                     if status == "balanced":
                         shift = EquilibriumShift.apply(center, rz, shift, geom, commands, orientation)
                     patches = E.patches_at(geom, center + E.z_shift(shift), commands, orientation)
-                sphere = sphere + E.z_shift(shift).to(sphere)
+        return old, patches, shift, status, torch.stack([p.geo for p in patches]), residual
+
+    def contact_geometry(self, sphere, output, index, rotation, energy=None):
+        center = sphere.double().mean(0) - rotation @ self.cloud_offset
+        commands = self.raw[index, 9:15].reshape(2, 3) + self.finger_offsets
+        orientation = rotation @ self.rest_rotation
+        closing = torch.zeros_like(commands)
+        closing[:, 2] = self.delta[index, :, 2]
+        surfaces = self.surfaces_at(index)
+        geom = [MeshFinger(surface, self.object_mesh, center - cmd, orientation, stroke)
+                for surface, cmd, stroke in zip(surfaces, commands, closing)]
+        if energy is None:
+            old, patches, shift, status, geo, residual = self.r2_loads(
+                geom, center, commands, orientation, output)
+        else:
+            import contact_energy
+            for finger in self.fingers:
+                if "energy_edges" not in finger:
+                    finger["energy_edges"] = contact_energy.surface_edges(
+                        self.problem.faces.cpu().numpy(), finger["obs"], len(self.problem.X))
+            old, patches, shift, status, geo, residual = contact_energy.decode(
+                energy, self.surface_spec, geom, center, commands, orientation,
+                self.fingers, output, FORCE_SCALE, center[0] - self.rest_com[0] > E.LIFT)
+        if status in ("balanced", "boundary"):
+            sphere = sphere + E.z_shift(shift).to(sphere)
         self.last_status, self.last_shift = status, shift.detach()
-        geo = torch.stack([p.geo for p in patches])
         raw = geo + residual
+        self.last_raw_forces = raw.detach()
         loads, state = raw, "off"
         # Comparison arm: train with the Z balance only and project at inference.
         training_off = torch.is_grad_enabled() and not getattr(self, "project_in_training", True)
@@ -182,6 +225,8 @@ class FullQueries(base.MatchedQueries):
             else:
                 state = "no_normal"
         self.projection_state = state
+        if getattr(self, "capture_contact_patches", False):
+            self.last_contact_patches = patches
         if self.writer is not None:
             values = torch.cat((shift.detach().view(1), residual.detach().norm(dim=1),
                                 raw.detach().norm(dim=1), loads.detach().norm(dim=1),
@@ -190,29 +235,30 @@ class FullQueries(base.MatchedQueries):
                                   self.case_id, index + 1, status, state, *values])
         responses = []
         for s, curvature, patch, original, total, command in zip(
-                self.surfaces, self.curvatures, patches, old, loads, commands):
+                surfaces, self.curvatures, patches, old, loads, commands):
             support = patch if len(patch.nodes) else original
             shape = s.sag
             if len(support.nodes):
                 cols = s.dofs(support.nodes)
                 if self.row_layout:
-                    field = (support.weights[:, None] * total).flatten() @ s.response_rows.index_select(0, cols)
+                    field = (support.weights.to(total)[:, None] * total).flatten() @ s.response_rows.index_select(0, cols)
                     linear = field.reshape_as(s.sag)
                 else:
-                    linear = s.displacement(None, cols, support.weights, total)
+                    linear = s.displacement(None, cols, support.weights.to(total), total)
                 shape = shape + linear + curvature(linear)
             responses.append((shape + command, total))
         return sphere, responses
 
 def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check", object_surfaces=None,
-                 tables_manifest=None, project_in_training=True):
+                 tables_manifest=None, project_in_training=True, quadratic=True):
     manifest = base.read(tables_manifest or base.OUT / "tables_manifest.json")
     for side, table in zip(("left", "right"), tables):
         surface = table["surface"] = E.ContactSurface(table)
         if row_layout:
             surface.response_rows = surface.G.T.contiguous()
-        table["quadratic"] = QuadraticResponse(quadratic_dir / f"{side}.npz",
-                                                 manifest[side]["sha256"], table["G"])
+        # quadratic=False is the linear sag-state ablation: same loads, balance and projection.
+        table["quadratic"] = (QuadraticResponse(quadratic_dir / f"{side}.npz", manifest[side]["sha256"], table["G"])
+                              if quadratic else torch.zeros_like)
     pi = base.pi_table()
     from mesh_prior import case_surface
     cache, queries = {}, {}
