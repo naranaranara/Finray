@@ -5,9 +5,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from threadpoolctl import threadpool_limits
-from pgr import finray as base
+from pgr.data.protocol import read
 from pgr.cli import input_parser, inputs
-from pgr.training import finray as training
+from pgr.training import trainer as training
 
 
 def main():
@@ -32,7 +32,7 @@ def main():
                        arm=args.arm, tables_manifest=args.tables_manifest,
                        projection_training=args.projection_training, quadratic=args.quadratic,
                        split_tail=args.split_tail,
-                       sag_profile=base.read(args.sag_profile) if args.sag_profile else None)
+                       sag_profile=read(args.sag_profile) if args.sag_profile else None)
 
 
 if __name__ == "__main__":

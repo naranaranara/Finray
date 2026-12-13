@@ -6,19 +6,19 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from pgr import finray as base
-from pgr.data.protocol import load_protocol
-from pgr.models.decoder import make_queries
+from pgr.data.protocol import CONFIG_DIR, DATA, SPLITS, load_protocol, read
+from pgr.data.sofa import file_hash
+from pgr.inference.queries import make_queries
 
 
 def load_tables(device, surface_dir, quadratic_dir, manifest_path=None):
-    manifest = base.read(manifest_path or base.CONFIG_DIR / "tables_manifest.json")
+    manifest = read(manifest_path or CONFIG_DIR / "tables_manifest.json")
     tables = []
     for side, entry in manifest.items():
         surface = surface_dir / f"force_decoder_tables_{side}.npz"
         curvature = quadratic_dir / f"{side}.npz"
         for path, digest in ((surface, entry["sha256"]), (curvature, entry["quadratic_sha256"])):
-            if base.file_hash(path) != digest:
+            if file_hash(path) != digest:
                 raise ValueError(f"Unexpected mechanics table: {path}")
         with np.load(surface) as data:
             tables.append(dict(G=torch.as_tensor(data["G"], device=device),
@@ -45,10 +45,10 @@ def input_parser(description):
 
 
 def inputs(args, parser, *, project_in_training=True):
-    settings = load_protocol(args.dataset_protocol) if args.dataset_protocol else base.SPLITS
-    if settings.get("object_class") == "rigid_cup" and args.dataset_protocol.resolve() != (base.DATA / "manifest.json").resolve():
+    settings = load_protocol(args.dataset_protocol) if args.dataset_protocol else SPLITS
+    if settings.get("object_class") == "rigid_cup" and args.dataset_protocol.resolve() != (DATA / "manifest.json").resolve():
         parser.error("Use the manifest.json from FINRAY_DATA for the cup run")
-    surfaces = base.read(args.object_surfaces) if args.object_surfaces else None
+    surfaces = read(args.object_surfaces) if args.object_surfaces else None
     tables = partial(load_tables, surface_dir=args.surface_dir, quadratic_dir=args.quadratic_dir,
                      manifest_path=args.tables_manifest)
     queries = partial(make_queries, quadratic_dir=args.quadratic_dir, object_surfaces=surfaces,

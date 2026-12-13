@@ -1,10 +1,12 @@
 """Dataset splits and grasp decisions shared by the runner and scorer."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIR = ROOT / "configs"
+SPHERE_CONFIG = CONFIG_DIR / "sphere"
 DATA = Path(os.environ.get("FINRAY_DATA", ROOT / "data" / "finray_sofa_settled_floor_v2"))
 
 
@@ -37,3 +39,22 @@ def grasp_criteria(case_dir):
     if "classification_criteria" in common:
         return common["classification_criteria"]
     return json.loads((meta / "config.json").read_bytes())["scenario"]["decision"]
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write(path, value):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(value, f, indent=2, allow_nan=False)
+
+
+SPLITS = read(SPHERE_CONFIG / "protocol.json")
+PI_SHA256 = "720a69b51af2524de3dc378623b575c30301c8701dac17c030d62e3868ae29be"
+
+
+def pi_table():
+    path = SPHERE_CONFIG / "pi_values.json"
+    assert sha256(path.read_bytes()).hexdigest() == PI_SHA256
+    return {row["case"]: row for row in json.loads(path.read_text(encoding="utf-8"))["rows"]}

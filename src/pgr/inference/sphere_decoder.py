@@ -2,28 +2,12 @@
 from copy import copy
 import torch
 
-from pgr.models.decoder import FORCE_SCALE, FullQueries, project_loads, supported_load
+from pgr.contact.loads import FORCE_SCALE, supported_load
+from pgr.contact.projection import sphere_projection
+from pgr.inference.oneshot import FullQueries
+from pgr.mechanics.response import finger_shapes
 from pgr.contact import sphere_equilibrium as sphere_r2
 from pgr.contact.sphere_equilibrium import ContactSurface as SphereSurface
-
-
-def sphere_projection(raw, normals, weight):
-    # Closed-form opposing-contact branch from the published sphere decoder.
-    left, right = normals.double().unbind()
-    if torch.dot(left, right) > 0:
-        return project_loads(raw, normals, weight)
-    chord = left - right
-    length = chord.norm()
-    axis = chord / length
-    moment_arm = .5 * (left + right)
-    v = torch.linalg.cross(moment_arm, axis)
-    null_component = torch.dot(v, weight) / (1. + torch.dot(v, v))
-    resultant = weight - v * null_component
-    moment = -axis * null_component
-    load = raw.double()
-    half_diff = (torch.linalg.cross(axis, torch.linalg.cross(moment_arm, resultant) - moment) / length
-                 + .5 * axis * torch.dot(axis, load[0] - load[1]))
-    return torch.stack((.5 * resultant + half_diff, .5 * resultant - half_diff))
 
 
 class ReleasedQueries(FullQueries):
@@ -85,4 +69,4 @@ class ReleasedQueries(FullQueries):
             values = torch.cat((shift.view(1), residual.norm(dim=1), raw.norm(dim=1),
                                 loads.norm(dim=1), (loads - raw).norm(dim=1))).mul(1000).tolist()
             self.writer.writerow([self.phase, self.case_id, index + 1, status, state, *values])
-        return sphere, self.finger_shapes(surfaces, patches, old, loads, commands)
+        return sphere, finger_shapes(surfaces, patches, old, loads, commands, self.curvatures, self.row_layout)

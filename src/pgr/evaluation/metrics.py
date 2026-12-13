@@ -6,7 +6,8 @@ import hashlib
 from pathlib import Path
 import torch
 import numpy as np
-from pgr.data.protocol import CONFIG_DIR, DATA, grasp_criteria, load_protocol
+from pgr.data.protocol import SPHERE_CONFIG, DATA, grasp_criteria, load_protocol
+from pgr.inference import prediction_record
 from pgr.geometry.object_surface import build_surface, mesh_spec
 from scipy.spatial.transform import Rotation
 
@@ -18,12 +19,12 @@ HOLD = range(451, 651)
 def read(path):
     return json.loads(path.read_text(encoding="utf8"))
 
-CASES = read(CONFIG_DIR / "protocol.json")["validation_ids"]
+CASES = read(SPHERE_CONFIG / "protocol.json")["validation_ids"]
 
 
 class Trajectories:
     def __init__(self, cid, folder, device="cpu"):
-        meta = read(folder/"rollout.json")
+        meta = read(prediction_record(folder))
         data = DATA / "cases" / cid
         self.controls = np.load(data / "controls.npy", mmap_mode="r")
         spec = meta.get("object_surface")
@@ -205,7 +206,7 @@ def score_prediction(root, expected, ids=CASES):
     parts=[]
     for cid in ids:
         print('metric case start',root.parent.parent.name,root.name,cid,flush=True)
-        meta=read(root/cid/'rollout.json')
+        meta=read(prediction_record(root/cid))
         assert meta['checkpoint_sha256']==expected
         assert meta['count']==650 and meta['frame_step']==1
         t=Trajectories(cid,root/cid)

@@ -7,10 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from functools import partial
 from threadpoolctl import threadpool_limits
 
-from pgr import finray as base
 from pgr.cli import input_parser, inputs
-from pgr.data.protocol import ROOT
-from pgr.replay import replay as replay_checkpoint
+from pgr.data.protocol import DATA, ROOT, SPHERE_CONFIG, read
+from pgr.inference.replay import replay as replay_checkpoint
 
 
 def main():
@@ -31,26 +30,27 @@ def main():
         parser.error("Test replay requires --approve-test")
     settings, queries, tables = inputs(args, parser)
     if args.split == "test":
-        settings = dict(settings, test_ids=base.read(base.DATA / "manifest.json")["split"]["test"])
+        settings = dict(settings, test_ids=read(DATA / "manifest.json")["split"]["test"])
     if settings.get("object_class") == "rigid_cup" and not args.checkpoint_dir:
         parser.error("Cup replay requires --checkpoint-dir from the trained cup run")
     release_options = args.release_residual or args.settling_table or args.static_sag or args.closing_table
+    release = read(SPHERE_CONFIG / "release.json")
     with threadpool_limits(limits=1):
         if args.output.exists():
             parser.error("--output must be a new directory for each replay")
-        folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
-        update = args.update or 42000
-        if (update == 42000 and args.object_surfaces is None
+        folder = args.checkpoint_dir or ROOT / "checkpoints" / "sphere" / f"seed_{args.seed}"
+        update = args.update or release["updates"]
+        if (update == release["updates"] and args.object_surfaces is None
                 and settings.get("object_class") != "rigid_cup"):
             seal = f"update_{update:06d}.json"
-            published = ROOT / "checkpoints" / f"seed_{args.seed}" / seal
-            is_release = base.read(folder / seal)["checkpoint_sha256"] == base.read(published)["checkpoint_sha256"]
+            published = ROOT / "checkpoints" / "sphere" / f"seed_{args.seed}" / seal
+            is_release = read(folder / seal)["checkpoint_sha256"] == read(published)["checkpoint_sha256"]
         else:
             is_release = False
         if release_options and not is_release:
             parser.error("Released sphere options require the published weights and original object geometry")
         if is_release:
-            queries = partial(queries, release_residual=args.release_residual or "supported",
+            queries = partial(queries, release_residual=args.release_residual or release["residual_rule"],
                               settling_table=args.settling_table, closing_table=args.closing_table,
                               static_sag=args.static_sag)
         replay = partial(replay_checkpoint, update=update, settings=settings, split=args.split)

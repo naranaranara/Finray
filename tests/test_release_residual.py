@@ -1,7 +1,6 @@
 import sys
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
@@ -9,9 +8,10 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from pgr.models.decoder import FullQueries
-from pgr.models.sphere_decoder import SphereSurface, supported_load
-from pgr.metrics import full_force_metrics
+from pgr.mechanics.response import finger_shapes
+from pgr.contact.sphere_equilibrium import ContactSurface as SphereSurface
+from pgr.contact.loads import supported_load
+from pgr.evaluation.metrics import full_force_metrics
 from pgr.data.sphere_priors import closing_targets
 
 
@@ -40,13 +40,12 @@ class ReleaseResidualTest(unittest.TestCase):
             self.assertTrue(torch.equal(getattr(patch, key), getattr(reference, key)))
         self.assertEqual(len(patch.nodes), 2)
         curvature = Mock(side_effect=torch.square)
-        query = SimpleNamespace(curvatures=[curvature], row_layout=False)
         load = sag.new_zeros((1, 3), requires_grad=True)
-        args = (query, [surface], [patch], [patch], load, [center])
+        args = ([surface], [patch], [patch], load, [center], [curvature])
         with torch.no_grad():
-            self.assertTrue(torch.equal(FullQueries.finger_shapes(*args)[0][0], sag))
+            self.assertTrue(torch.equal(finger_shapes(*args)[0][0], sag))
         curvature.assert_not_called()
-        shape = FullQueries.finger_shapes(*args)[0][0]
+        shape = finger_shapes(*args)[0][0]
         grad, = torch.autograd.grad(shape.sum(), load)
         torch.testing.assert_close(grad, torch.ones_like(load))
 

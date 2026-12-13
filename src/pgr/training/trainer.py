@@ -3,15 +3,66 @@ from pathlib import Path
 from time import perf_counter
 import numpy as np
 import torch
-from pgr import finray as base
+from hashlib import sha256
+from pgr.data.protocol import CONFIG_DIR, DATA, SPHERE_CONFIG, SPLITS, grasp_criteria, read, write
+from pgr.data.sofa import file_hash, load_cases
+from pgr.training import checkpoint as checkpoint_module
+from pgr.training.checkpoint import checkpoint, freeze, parameter_digest, restore
 from pgr.geometry.object_surface import mesh_spec
 from pgr.data.grip import ensure_reference
 from pgr.data.contracts import Normalization
 from pgr.losses.pgr import prepare_pgr_loss, prepared_pgr_loss
 
-CONFIG_DIR = base.CONFIG_DIR
 DEVICE = "cuda:0"
 CHECKPOINTS = (4200, 14000, 28000, 42000)
+
+
+def schedule(settings):
+    rng = np.random.default_rng(settings["seed"])
+    bounds = np.linspace(0, 650, 101, dtype=int)
+    rounds = [[], []]
+    for cid in settings["train_ids"]:
+        for j, (start, stop) in enumerate(zip(bounds[:-1], bounds[1:])):
+            rounds[j % 2].append(dict(case=cid, query=int(rng.integers(start, stop))))
+    rows = [block[i] for block in rounds for i in rng.permutation(len(block))]
+    assert len({(row["case"], row["query"]) for row in rows}) == settings["updates"]
+    return rows
+
+
+@torch.no_grad()
+def train_hold(model, queries, norm):
+    model.eval()
+    rows = []
+    for cid, query in queries.items():
+        folder = DATA / "cases" / cid
+        criteria = grasp_criteria(folder)
+        truth = read(folder / "source_metadata" / "outcome.json")
+        center = query.problem.contact_context["sphere_reference_center_m"]
+        offset = query.problem.X[query.sphere].double().mean(0) - center
+        first = round(100 * criteria["hold_start_s"])
+        last = round(100 * criteria["hold_end_s"])
+        frames = range(first, last + 1)
+        predicted = []
+        for frame in frames:
+            point = query.predict(model, norm, frame - 1)
+            predicted.append(point.q[query.sphere].double().mean(0) - point.object_rotation @ offset)
+        centers = torch.stack(predicted).cpu().numpy()
+        origin = np.load(folder / "sphere_pose_xyz_xyzw.npy", mmap_mode="r")[0, :3]
+        lift = float((centers[:, 0] - origin[0]).min())
+        commands = np.load(folder / "base_command_xyz_m.npy", mmap_mode="r")[first:last+1].mean(1)
+        relative = centers - commands
+        drift = float(np.linalg.norm(relative - relative[0], axis=1).max())
+        speed_start = round(100 * criteria["final_speed_window_start_s"])
+        speed = float(np.linalg.norm(np.diff(centers, axis=0), axis=1)[speed_start-first-1:].max() / 0.01)
+        success = (lift >= criteria["min_lift_height_m"] and drift <= criteria["max_hold_translation_drift_m"]
+                   and speed <= criteria["max_final_second_speed_m_s"])
+        rows.append(dict(case=cid, outcome="success" if success else "failure", fem=truth["outcome"],
+                         hold_height_mm=lift*1000, fem_hold_height_mm=truth["min_hold_height_m"]*1000,
+                         hold_drift_mm=drift*1000, final_speed_mm_s=speed*1000))
+    matches = sum(row["outcome"] == row["fem"] for row in rows)
+    error = float(np.mean([abs(row["hold_height_mm"] - row["fem_hold_height_mm"]) for row in rows]))
+    return dict(matches=matches, cases=len(rows), hold_height_mae_mm=error,
+                fit_screen_pass=matches == len(rows) and error <= 2., rows=rows)
 
 
 def cup_normalization(cases):
@@ -47,8 +98,8 @@ def cup_normalization(cases):
                          "finray_sofa_surface_v1").validate()
 
 def plan_for(seed, settings):
-    plan = base.schedule(dict(settings, seed=seed, updates=100*len(settings["train_ids"])))
-    if seed == 11 and settings["train_ids"] == base.SPLITS["train_ids"] and plan != base.read(base.CONFIG_DIR / 'training_plan.json')['rows']:
+    plan = schedule(dict(settings, seed=seed, updates=100*len(settings["train_ids"])))
+    if seed == 11 and settings["train_ids"] == SPLITS["train_ids"] and plan != read(SPHERE_CONFIG / 'training_plan.json')['rows']:
         raise ValueError('The seed 11 query order differs from the frozen plan')
     return plan
 
@@ -73,19 +124,19 @@ def prepare_endpoint(case, norm, index, config):
 def train(seed, dest, source, query_factory, load_tables, start=0, settings=None,
           arm="G_equilibrium_quadratic_full", tables_manifest=None, projection_training="on", quadratic="on",
           split_tail=False, sag_profile=None):
-    settings = base.SPLITS if settings is None else settings
+    settings = SPLITS if settings is None else settings
     if start:
         if start not in CHECKPOINTS[:-1]:
             raise ValueError(f"No remaining scheduled training after update {start}")
         trace = dest / f"training_{start:06d}_{CHECKPOINTS[-1]:06d}.jsonl"
         source = dest
-        if trace.exists() or base.checkpoint(dest, CHECKPOINTS[-1]).exists():
+        if trace.exists() or checkpoint(dest, CHECKPOINTS[-1]).exists():
             raise FileExistsError(trace)
     else:
         if dest.exists():
             raise FileExistsError(dest)
         trace = dest / "training.jsonl"
-    model, norm, payload, seal = base.restore(source, start, DEVICE)
+    model, norm, payload, seal = restore(source, start, DEVICE)
     config = payload["resolved_config"]
     if sag_profile is not None:
         if start and config.get("sag_profile") != sag_profile:
@@ -94,7 +145,7 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
     if config["seed"] != seed:
         raise ValueError("Initialization seed differs from the requested training seed")
     verify_pgr_config(config)
-    if not start and base.parameter_digest(model) != base.read(source / "setup.json")["initial_digest"]:
+    if not start and parameter_digest(model) != read(source / "setup.json")["initial_digest"]:
         raise ValueError("Initial parameters do not match the seed's recorded digest")
     if start and config.get("split_tail", False) != split_tail:
         raise ValueError("Resume requires the original split_tail setting")
@@ -112,7 +163,7 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
         raise ValueError("Adam step does not match the resume checkpoint")
     if not start and optimizer.state:
         raise ValueError("Expected a fresh Adam state at update 0")
-    cases, audit = base.load_cases("train", DEVICE, settings)
+    cases, audit = load_cases("train", DEVICE, settings)
     if not start and settings.get("object_class") == "rigid_cup":
         norm = cup_normalization(cases).to(DEVICE)
     tables = load_tables(DEVICE)
@@ -130,9 +181,9 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                  object_surfaces={cid:q.surface_spec for cid,q in queries.items()},
                  pi={cid:q.pi_row for cid,q in queries.items()},
                  cache=dict(device_resident=True, representation="prepared_pgr_supervision", queries=len(plan)),
-                 protocol_sha256=(base.file_hash(CONFIG_DIR / "protocol.json") if settings == base.SPLITS else
-                                  base.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()), source_checkpoint_sha256=seal["checkpoint_sha256"],
-                 code_sha256=base.file_hash(Path(__file__)), base_code_sha256=base.file_hash(Path(base.__file__)),
+                 protocol_sha256=(file_hash(SPHERE_CONFIG / "protocol.json") if settings == SPLITS else
+                                  sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()), source_checkpoint_sha256=seal["checkpoint_sha256"],
+                 code_sha256=file_hash(Path(__file__)), checkpoint_code_sha256=file_hash(Path(checkpoint_module.__file__)),
                  tables_manifest=json.loads(Path(tables_manifest or CONFIG_DIR / "tables_manifest.json").read_text(encoding="utf-8")),
                  projection_training=projection_training, quadratic=quadratic, split_tail=split_tail)
     if "sag_profile" in config:
@@ -140,7 +191,7 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
     if settings.get("object_class") == "rigid_cup":
         setup["normalization_train_ids"] = settings["train_ids"]
     if start:
-        original = base.read(dest / "setup.json")
+        original = read(dest / "setup.json")
         previous = original.get("object_surfaces", {})
         # Older mesh runs omitted the default tessellation from the stored spec.
         # A stored "sphere" denotes the historical analytic training path.
@@ -149,15 +200,15 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
             and mesh_spec(spec, queries[cid].raw[0, 18]) == queries[cid].surface_spec
             for cid, spec in previous.items()
         )
-        if not same_surfaces or original.get("splits", base.SPLITS) != settings:
+        if not same_surfaces or original.get("splits", SPLITS) != settings:
             raise ValueError("Resume requires the original object surfaces and dataset split")
         resume_setup = dest / f"resume_{start:06d}_{CHECKPOINTS[-1]:06d}.json"
         if resume_setup.exists():
             raise FileExistsError(resume_setup)
-        base.write(resume_setup, dict(start=start, end=CHECKPOINTS[-1], **setup))
+        write(resume_setup, dict(start=start, end=CHECKPOINTS[-1], **setup))
     else:
         dest.mkdir(parents=True, exist_ok=False)
-        base.write(dest / "setup.json", setup)
+        write(dest / "setup.json", setup)
     begin = perf_counter()
     model.train()
     with trace.open("x", encoding="utf-8") as stream:
@@ -189,9 +240,9 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
             stream.write(json.dumps(record, allow_nan=False) + "\n")
             if update in CHECKPOINTS:
                 stream.flush()
-                base.freeze(dest, model, norm, config, optimizer, update, perf_counter() - begin)
-                fit = base.train_hold(model, queries, norm)
-                base.write(dest / f"train_fit_{update:06d}.json", fit)
+                freeze(dest, model, norm, config, optimizer, update, perf_counter() - begin)
+                fit = train_hold(model, queries, norm)
+                write(dest / f"train_fit_{update:06d}.json", fit)
                 print(arm, seed, update, "TRAIN", fit["matches"], fit["hold_height_mae_mm"], flush=True)
                 model.train()
             elif update % 1000 == 0:

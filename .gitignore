@@ -1,10 +1,10 @@
 __pycache__/
 *.py[cod]
 *.pt
-!/checkpoints/seed_*/update_042000.pt
+!/checkpoints/sphere/seed_*/update_042000.pt
 *.npy
 *.npz
-!/checkpoints/sphere_settling.npz
+!/assets/priors/sphere_settling.npz
 *.h5
 *.log
 *.jsonl
@@ -27,7 +27,7 @@ __pycache__/
 /results/seed_23.json
 /results/seed_47.json
 /src/pgr/physics
-/src/pgr/evaluation
+/src/pgr/evaluation/sofa_quality.py
 /tests/test_contact_energy.py
 /tests/test_contact_rollout.py
 /tests/test_split_tail.py

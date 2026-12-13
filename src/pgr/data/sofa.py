@@ -13,6 +13,7 @@ import warnings
 import numpy as np
 import torch
 
+from pgr.data.protocol import DATA, SPLITS
 from pgr.data.contracts import ProblemSpec, StepCondition, Targets
 from pgr.data.grip_rotation import GripRotationState
 from pgr.data.trajectory import Trajectory
@@ -275,3 +276,26 @@ def inputs(problem, state, condition, normalization):
     node = torch.cat((q/position_scale, state.velocity/velocity_scale), 1)
     graph = ((raw-gm)/gs).reshape(1, -1).expand(len(q), -1)
     return node, graph, reference, torch.eye(3, device=q.device, dtype=q.dtype), position_scale
+
+
+def load_partition(settings, split, device):
+    manifest = read_manifest(DATA)
+    ids = settings[f"{split}_ids"]
+    if split in ("validation", "test"):
+        assert ids == manifest["split"][split]
+    else:
+        assert ids and len(set(ids)) == len(ids) and set(ids) <= set(manifest["split"][split])
+    assert not set(settings["train_ids"]) & set(settings["validation_ids"])
+    assert not set(settings["train_ids"]) & set(settings.get("test_ids", ()))
+    records = {r["condition_id"]: r for r in manifest["cases"]}
+    audit = verify_files(DATA, manifest, ids)
+    return {cid: load_case(DATA, records[cid], device, cache_references_on_cpu=split=="train")
+            for cid in ids}, audit
+
+
+def load_cases(split, device, settings=None):
+    # Test is loaded only through an explicit replay request with test_ids.
+    if split not in ("train", "validation", "test") or (split == "test" and not (settings or {}).get("test_ids")):
+        raise ValueError(split)
+    cases, audit = load_partition(SPLITS if settings is None else settings, split, device)
+    return cases, audit

@@ -132,3 +132,28 @@ def solve(surfaces, center, commands, shape, original, residual_z):
             break
         width = min(2 * width, BRACKET) if width else .05e-3
     return zero, original, "unconverged" if tried else "no_bracket"
+
+
+class EquilibriumShift(torch.autograd.Function):
+    """Implicit derivative of the converged scalar R2 balance on its active branch."""
+
+    @staticmethod
+    def forward(ctx, center, residual_z, solution, surfaces, commands, rotation):
+        ctx.save_for_backward(center, solution, rotation)
+        ctx.geometry = surfaces, commands
+        return solution
+
+    @staticmethod
+    def backward(ctx, upstream):
+        center, solution, rotation = ctx.saved_tensors
+        surfaces, commands = ctx.geometry
+        with torch.enable_grad():
+            at_root = (center.detach() + z_shift(solution)).detach().requires_grad_()
+            orientation = rotation.detach().requires_grad_()
+            patches = patches_at(surfaces, at_root, commands, orientation)
+            balance = patches[0].geo[2] + patches[1].geo[2]
+            grads = (torch.autograd.grad(balance, (at_root, orientation), allow_unused=True)
+                     if balance.requires_grad else (None, None))
+        grad = grads[0] if grads[0] is not None else torch.zeros_like(center)
+        scale = torch.where(grad[2].abs() > 1e-8, -upstream / grad[2], 0.)
+        return scale * grad, scale, None, None, None, None if grads[1] is None else scale * grads[1]

@@ -4,35 +4,10 @@ import json
 
 import numpy as np
 import torch
-from scipy.sparse import coo_matrix
-from scipy.sparse.linalg import splu
+from pgr.data.protocol import SPHERE_CONFIG, read
+from pgr.mechanics.compliance import factor_reference_finger, normal_compliance
 
 from pgr.geometry.object_surface import build_surface, mesh_spec
-
-
-def _reference_finger(reference, side, young, poisson):
-    # At the undeformed reference the frozen QR stiffness is the standard
-    # isotropic small-strain tetrahedral stiffness, with clamped DOFs removed.
-    x = reference[side + "_X_m"].astype(np.float64)
-    tet = reference[side + "_tetrahedra"]
-    vertices = x[tet]
-    edges = vertices[:, 1:] - vertices[:, :1]
-    grad = np.linalg.inv(edges).transpose(0, 2, 1)
-    grad = np.concatenate((-grad.sum(1, keepdims=True), grad), axis=1)
-    volume = np.abs(np.linalg.det(edges)) / 6.
-    mu = young / (2*(1+poisson))
-    lam = young*poisson / ((1+poisson)*(1-2*poisson))
-    block = (lam*np.einsum("eia,ejb->eiajb", grad, grad)
-             + mu*np.einsum("eib,eja->eiajb", grad, grad)
-             + mu*np.einsum("eij,ab->eiajb", grad @ grad.transpose(0,2,1), np.eye(3)))
-    idx = (3*tet[:,:,None]+np.arange(3)).reshape(-1,12)
-    rows, cols = np.broadcast_arrays(idx[:,:,None], idx[:,None,:])
-    k = coo_matrix(((volume[:,None,None]*block.reshape(-1,12,12)).ravel(),
-                    (rows.ravel(),cols.ravel())),shape=(x.size,x.size)).tocsc()
-    free = np.ones(x.shape, bool)
-    free[reference[side + "_constrained_indices"]] = False
-    tri = reference[side + "_surface_triangles"]
-    return x, tri, np.unique(tri), free, splu(k[free.ravel()][:,free.ravel()])
 
 
 @torch.no_grad()
@@ -93,17 +68,11 @@ def mesh_pi(mesh, case, cache):
                 digest.update(np.ascontiguousarray(ref[side+key]).tobytes())
             key=("elastic", digest.digest(), cfg["young_pa"],cfg["poisson"])
             if key not in cache:
-                cache[key]=_reference_finger(ref,side,*key[-2:])
+                cache[key]=factor_reference_finger(ref,side,*key[-2:])
             x,tri,surf,free,lu=cache[key]
             command=mesh.V.new_tensor(commands[i])
             gap, point, normal=deepest_surface_point(mesh,mesh.V.new_tensor(x[tri])+command,rotation,center)
-            w=np.linalg.norm(x[surf]-(point-command).cpu().numpy(),axis=1)
-            w=np.where(w<=.006,np.exp(-.5*(w/.002)**2),0.)
-            w/=w.sum()
-            load=np.zeros_like(x)
-            load[surf]=w[:,None]*normal.cpu().numpy()
-            f=load[free]
-            compliance+=float(f @ lu.solve(f))
+            compliance += normal_compliance(x, surf, free, lu, point - command, normal)
             interference+=cfg["contact_distance_m"]-float(gap)
     force=max(0.,interference)/compliance
     pi = 2 * finger_mu * force / (mass_kg * 9.81)
@@ -122,10 +91,9 @@ def case_surface(cid, case, specs, cache, frozen):
     sphere = unspecified or spec["kind"] in ("sphere", "sphere_mesh")
     radius = float(raw.arrays["controls"][0,18])
     # Match the known inputs to the published condition before reusing a gate.
-    # The frozen table is verified by base.pi_table before it reaches this code.
+    # The frozen table is verified by pi_table before it reaches this code.
     if "seals" not in cache:
-        from pgr import finray as base
-        cache["seals"] = base.read(base.CONFIG_DIR/"pi_values.json")["input_sha256"]
+        cache["seals"] = read(SPHERE_CONFIG/"pi_values.json")["input_sha256"]
     seals = cache["seals"]
     matched = sphere and cid in frozen and all(
         f"{cid}/{name}" in seals and raw.record["files"].get("source_metadata/"+name) == seals[f"{cid}/{name}"]

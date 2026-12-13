@@ -1,4 +1,6 @@
 """Build the Fin Ray SOFA graph network."""
+from torch import nn
+from pgr.models.conditioning import LiftFiLM
 from pgr.models.grip import GripGNN
 
 
@@ -55,4 +57,18 @@ def create_sofa_model(config, normalization):
     for head in [*model.decoders, model.object_pose]:
         head.lin_last.weight.detach().zero_()
         head.lin_last.bias.detach().zero_()
+    return model
+
+
+def model_for(config, norm):
+    from pgr.training.sofa import initialize
+
+    model = initialize(config, norm)
+    width = config["width"]
+    model.input_norm = LiftFiLM(model.input_norm, width)
+    model.node_norms = nn.ModuleList(LiftFiLM(norm_layer, width) for norm_layer in model.node_norms)
+    model.to(norm.values[0].device)
+    model.model_config["matched_lift_film"] = True
+    if config.get("split_tail", False):
+        model.split_force_tail()
     return model
