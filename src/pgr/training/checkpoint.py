@@ -20,10 +20,12 @@ def parameter_digest(model):
 
 def code_state():
     files = {}
-    for folder in ["src", "model"]:
+    for folder in ["src", "configs"]:
         for p in sorted((ROOT / folder).rglob("*")):
             if p.is_file() and p.suffix in (".py", ".json"):
                 files[str(p.relative_to(ROOT))] = hashlib.sha256(p.read_bytes()).hexdigest()
+    for name in ("train.py", "predict.py", "evaluate.py"):
+        files[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
     return dict(
         version="0.1.0",

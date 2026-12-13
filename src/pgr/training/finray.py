@@ -3,13 +3,13 @@ from pathlib import Path
 from time import perf_counter
 import numpy as np
 import torch
-import base
-from object_surface import mesh_spec
+from pgr import finray as base
+from pgr.geometry.object_surface import mesh_spec
 from pgr.data.grip import ensure_reference
 from pgr.data.contracts import Normalization
 from pgr.losses.pgr import prepare_pgr_loss, prepared_pgr_loss
 
-OUT = base.OUT
+CONFIG_DIR = base.CONFIG_DIR
 DEVICE = "cuda:0"
 CHECKPOINTS = (4200, 14000, 28000, 42000)
 
@@ -48,7 +48,7 @@ def cup_normalization(cases):
 
 def plan_for(seed, settings):
     plan = base.schedule(dict(settings, seed=seed, updates=100*len(settings["train_ids"])))
-    if seed == 11 and settings["train_ids"] == base.SPLITS["train_ids"] and plan != base.read(base.OUT / 'training_plan.json')['rows']:
+    if seed == 11 and settings["train_ids"] == base.SPLITS["train_ids"] and plan != base.read(base.CONFIG_DIR / 'training_plan.json')['rows']:
         raise ValueError('The seed 11 query order differs from the frozen plan')
     return plan
 
@@ -130,10 +130,10 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                  object_surfaces={cid:q.surface_spec for cid,q in queries.items()},
                  pi={cid:q.pi_row for cid,q in queries.items()},
                  cache=dict(device_resident=True, representation="prepared_pgr_supervision", queries=len(plan)),
-                 protocol_sha256=(base.file_hash(OUT / "protocol.json") if settings == base.SPLITS else
+                 protocol_sha256=(base.file_hash(CONFIG_DIR / "protocol.json") if settings == base.SPLITS else
                                   base.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()), source_checkpoint_sha256=seal["checkpoint_sha256"],
                  code_sha256=base.file_hash(Path(__file__)), base_code_sha256=base.file_hash(Path(base.__file__)),
-                 tables_manifest=json.loads(Path(tables_manifest or OUT / "tables_manifest.json").read_text(encoding="utf-8")),
+                 tables_manifest=json.loads(Path(tables_manifest or CONFIG_DIR / "tables_manifest.json").read_text(encoding="utf-8")),
                  projection_training=projection_training, quadratic=quadratic, split_tail=split_tail)
     if "sag_profile" in config:
         setup["sag_profile"] = config["sag_profile"]
@@ -196,48 +196,3 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                 model.train()
             elif update % 1000 == 0:
                 print(arm, seed, update, f"{perf_counter() - begin:.1f}s", flush=True)
-
-@torch.no_grad()
-def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation"):
-    model, norm, payload, seal = base.restore(folder, update, DEVICE)
-    extra = {}
-    model.eval().requires_grad_(False)
-    cases, audit = base.load_cases(split, DEVICE, settings)
-    queries = query_factory(cases, norm, load_tables(DEVICE))
-    if "sag_profile" in payload["resolved_config"]:
-        profile = payload["resolved_config"]["sag_profile"]
-        for query in queries.values():
-            query.set_sag_profile(profile)
-        extra["sag_profile"] = profile
-    code_sha256 = base.file_hash(Path(__file__))
-    dest = replay_folder / split / f"update_{update:06d}"
-    for cid, query in queries.items():
-        case_folder = dest / cid
-        if (case_folder / "rollout.json").exists():
-            continue
-        case_folder.mkdir(parents=True, exist_ok=True)
-        n = len(query.problem.X)
-        q = np.lib.format.open_memmap(case_folder / "positions.npy", mode="w+", dtype=np.float32, shape=(650, n, 3))
-        rotations = np.lib.format.open_memmap(case_folder / "rotations.npy", mode="w+", dtype=np.float64, shape=(650, 3, 3))
-        forces = np.lib.format.open_memmap(case_folder / "force_on_sphere_N.npy", mode="w+", dtype=np.float64, shape=(650, 2, 3))
-        begin = perf_counter()
-        for index in range(650):
-            point = query.predict(model, norm, index)
-            q[index] = point.q.cpu().numpy()
-            rotations[index] = point.object_rotation.cpu().numpy()
-            forces[index] = -query.last_forces.double().cpu().numpy()
-        assert np.isfinite(q).all() and np.isfinite(rotations).all() and np.isfinite(forces).all()
-        for array in (q, rotations, forces):
-            array.flush()
-        record = dict(object_surface=query.surface_spec, pi=query.pi_row, count=650, frame_step=1, sequential_feedback=0, numeric_rescues=0, case=cid,
-                      checkpoint_sha256=seal["checkpoint_sha256"], decoder_sha256=code_sha256,
-                      loop_seconds=perf_counter() - begin, **extra)
-        if hasattr(query, "release_residual"):
-            record.update(contact_geometry="analytic_sphere", residual_rule=query.release_residual)
-        if hasattr(query, "prior_hashes"):
-            record["train_prior_sha256"] = query.prior_hashes
-        (case_folder / "rollout.tmp").write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")
-        (case_folder / "rollout.tmp").rename(case_folder / "rollout.json")
-        print("Fin Ray", update, cid, f"{record['loop_seconds']:.1f}s", flush=True)
-    if not (dest / "verified_inputs.json").exists():
-        base.write(dest / "verified_inputs.json", audit)

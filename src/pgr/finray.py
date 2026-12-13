@@ -1,19 +1,17 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from dataset_config import grasp_criteria
+from pgr.data.protocol import CONFIG_DIR, DATA, grasp_criteria
 from pgr.data.contracts import Normalization
 from pgr.data.sofa import inputs, file_hash, load_case, read_manifest, verify_files
 from pgr.geometry.grip import build_contact_edges
 from pgr.training.sofa import initialize
 from pgr.training.checkpoint import save, parameter_digest
-OUT = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("FINRAY_DATA", OUT.parent / "data" / "finray_sofa_settled_floor_v2"))
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -21,10 +19,10 @@ def read(path):
 def write(path,value):
     with path.open("x",encoding="utf-8") as f:
         json.dump(value,f,indent=2,allow_nan=False)
-SPLITS = read(OUT / "protocol.json")
+SPLITS = read(CONFIG_DIR / "protocol.json")
 PI_SHA256 = "720a69b51af2524de3dc378623b575c30301c8701dac17c030d62e3868ae29be"
 def pi_table():
-    path = OUT / "pi_values.json"
+    path = CONFIG_DIR / "pi_values.json"
     assert sha256(path.read_bytes()).hexdigest() == PI_SHA256
     return {row["case"]: row for row in json.loads(path.read_text(encoding="utf-8"))["rows"]}
 

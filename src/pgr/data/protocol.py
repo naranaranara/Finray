@@ -1,5 +1,11 @@
 """Dataset splits and grasp decisions shared by the runner and scorer."""
 import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CONFIG_DIR = ROOT / "configs"
+DATA = Path(os.environ.get("FINRAY_DATA", ROOT / "data" / "finray_sofa_settled_floor_v2"))
 
 
 def load_protocol(path):

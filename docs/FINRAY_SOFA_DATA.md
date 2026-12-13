@@ -8,19 +8,19 @@ For seed 11, run these commands from the repository root with the separate mecha
 
 ```powershell
 $manifest = Join-Path $env:FINRAY_DATA 'manifest.json'
-python model/run.py train --seed 11 --dataset-protocol $manifest --init-dir data/initial/seed_11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output training/cup_seed11
-python model/run.py replay --seed 11 --dataset-protocol $manifest --checkpoint-dir training/cup_seed11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output predictions/cup_seed11
-python model/score.py predictions/cup_seed11/validation/update_042000 --dataset-protocol $manifest --checkpoint training/cup_seed11/update_042000.pt --output predictions/cup_seed11/scores.json
+python train.py --seed 11 --dataset-protocol $manifest --init-dir data/initial/seed_11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output training/cup_seed11
+python predict.py --seed 11 --dataset-protocol $manifest --checkpoint-dir training/cup_seed11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output predictions/cup_seed11
+python evaluate.py predictions/cup_seed11/validation/update_042000 --dataset-protocol $manifest --checkpoint training/cup_seed11/update_042000.pt --output predictions/cup_seed11/scores.json
 ```
 
 ## Published sphere inputs
 
 | Input | Expected location and contents |
 |---|---|
-| Prepared SOFA dataset | `data/finray_sofa_settled_floor_v2/` or the directory set by `FINRAY_DATA`. Keep `manifest.json` and the complete `cases/<condition_id>/` trees with their original hashes. The [protocol](../model/protocol.json) lists the 14 training and eight validation conditions. |
+| Prepared SOFA dataset | `data/finray_sofa_settled_floor_v2/` or the directory set by `FINRAY_DATA`. Keep `manifest.json` and the complete `cases/<condition_id>/` trees with their original hashes. The [protocol](../configs/protocol.json) lists the 14 training and eight validation conditions. |
 | SOFA reference forces for scoring | `source_contacts/<condition_id>.h5` under the dataset root. The scorer reads the forces on the sphere during hold frames 451–650. |
 | Sag-state surface compliance | Pass the directory containing `force_decoder_tables_left.npz` and `force_decoder_tables_right.npz` as `--surface-dir`. Each contains the compliance matrix, sag configuration and observed surface indices. |
-| Quadratic response operators | Pass the directory containing `left.npz` and `right.npz` as `--quadratic-dir`. Both the compliance and curvature archives are checked against the [SHA-256 manifest](../model/tables_manifest.json). |
+| Quadratic response operators | Pass the directory containing `left.npz` and `right.npz` as `--quadratic-dir`. Both the compliance and curvature archives are checked against the [SHA-256 manifest](../configs/tables_manifest.json). |
 | Matched training initialization | Pass the seed-specific directory containing `update_000000.pt`, its `.json` seal and `setup.json` with the initial parameter digest. Replay uses the final checkpoint included in this repository. |
 
 The prepared dataset, mechanics arrays and original step-zero checkpoints are external inputs. Saved validation metrics and final weights for all three seeds are included. Each replay writes positions in metres, rotation matrices and left/right forces on the sphere in newtons. The query index in these arrays is zero-based. Index 0 corresponds to SOFA frame 1.

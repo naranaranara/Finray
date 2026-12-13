@@ -1,5 +1,17 @@
 # Fin Ray grasp prediction
 
+## Repository guide
+
+| Run from the repository root | Purpose |
+|---|---|
+| [train.py](train.py) | Train weights from a matched initialization with the PGR shape loss. |
+| [predict.py](predict.py) | Load a checkpoint and write per-frame forces, positions and rotations. |
+| [evaluate.py](evaluate.py) | Score saved predictions against the matching SOFA trajectories. |
+
+The implementation lives under [src/pgr](src/pgr). [models](src/pgr/models) contains the GNN and the force-to-shape decoders, [contact](src/pgr/contact) the contact laws and equilibrium, and [geometry](src/pgr/geometry) the object surfaces and geometric prior. The [training loop](src/pgr/training/finray.py), [prediction loop](src/pgr/replay.py) and [metrics](src/pgr/metrics.py) are separate.
+
+The [configs](configs) directory holds the released data split (`protocol.json`), frozen grasp-decision values (`pi_values.json`), matched training query sequence (`training_plan.json`), and checksums of the external mechanics tables (`tables_manifest.json`). The [checkpoints](checkpoints) directory holds the weights and first-second settling table.
+
 ## One-shot sphere model
 
 The default one-shot replay of the three released 42k sphere checkpoints suppresses the learned XYZ force correction on each finger whenever its geometric load is exactly zero. The rule is evaluated after the static closing-axis balance. The resulting loads drive both the wrench projection and the quadratic finger-shape decoder. Each frame uses the initial state and its own query. The original weights were trained on positions.
@@ -16,24 +28,24 @@ The model predicts finger contact forces and deformed finger surfaces during a r
 
 The released weights were trained with the [original analytic-sphere training code](https://github.com/naranaranara/Finray/tree/188e5592fc0da7fad93917379472f60ff56bcc1b). The training command below runs the mesh decoder.
 
-The three [final checkpoints](checkpoints) include SHA-256 seals. The [input guide](docs/FINRAY_SOFA_DATA.md) lists the separately supplied SOFA dataset, mechanics tables and matched initialization needed for training. [Model code](model) contains the decoder and entry points. [src/pgr](src/pgr) supplies the graph network, data adapter and loss.
+The three [final checkpoints](checkpoints) include SHA-256 seals. The [input guide](docs/FINRAY_SOFA_DATA.md) lists the separately supplied SOFA dataset, mechanics tables and matched initialization needed for training. [src/pgr](src/pgr) supplies the graph network, data adapter and loss.
 
 From the repository root, use a CUDA-enabled PyTorch environment. Training and replay were tested with Python 3.10, PyTorch 2.1 and PyTorch Geometric 2.2. Replace the example paths with your input directories. Select the GPU with `CUDA_VISIBLE_DEVICES`.
 
 ```sh
 python -m pip install -e .
-python model/run.py replay --seed 11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output predictions/seed_11
-python model/score.py predictions/seed_11/validation/update_042000 --checkpoint checkpoints/seed_11/update_042000.pt --output scores_11.json
+python predict.py --seed 11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output predictions/seed_11
+python evaluate.py predictions/seed_11/validation/update_042000 --checkpoint checkpoints/seed_11/update_042000.pt --output scores_11.json
 ```
 
 The replay command selects the supported residual and analytic solver for the released sphere weights. Add `--release-residual legacy` to reproduce the additive analytic baseline. Explicit `--object-surfaces` selects the mesh experiment. Each replay requires a fresh output directory. The scorer reports `full_trajectory` alongside `hold`.
 
 Supported replay uses [the first-second settling table](checkpoints/sphere_settling.npz) for contact and shape on the published 10 ms schedule. Use `--static-sag` to reproduce the supported-force ablation, or `--settling-table PATH` to override the bundled table. Legacy replay uses its original static sag by default.
 
-Closing-axis interpolation is opt-in. Build the TRAIN tables with `python experiments/build_sphere_priors.py PATH_TO_DATASET data/sphere_priors`, then pass `--closing-table data/sphere_priors/closing.npz` to replay. It requires the same radius and initial axial offset, and interpolates by the current command within the sampled stroke range. For an unrepresented diameter the GNN supplies sphere Z on every frame.
+Closing-axis interpolation is opt-in. Build the TRAIN tables with `python scripts/build_sphere_priors.py PATH_TO_DATASET data/sphere_priors`, then pass `--closing-table data/sphere_priors/closing.npz` to replay. It requires the same radius and initial axial offset, and interpolates by the current command within the sampled stroke range. For an unrepresented diameter the GNN supplies sphere Z on every frame.
 
 For a sphere-mesh training run, supply the seed's step-zero initialization and a new output directory. The [input guide](docs/FINRAY_SOFA_DATA.md) also gives the cup training and replay commands.
 
 ```sh
-python model/run.py train --seed 11 --init-dir data/initial/seed_11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output training/seed_11
+python train.py --seed 11 --init-dir data/initial/seed_11 --surface-dir data/tables --quadratic-dir data/tables/quadratic --output training/seed_11
 ```

@@ -1,7 +1,7 @@
 """Contact of a compliant finger with a posed closed triangle mesh."""
 import torch
 
-import equilibrium as E
+from pgr.contact import equilibrium as E
 
 
 @torch.no_grad()

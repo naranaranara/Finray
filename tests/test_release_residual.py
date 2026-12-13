@@ -8,11 +8,11 @@ import numpy as np
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "model"), str(ROOT / "src")]
-from decoder import FullQueries
-from released_sphere import SphereSurface, supported_load
-from score import full_force_metrics
-from sphere_priors import closing_targets
+sys.path.insert(0, str(ROOT / "src"))
+from pgr.models.decoder import FullQueries
+from pgr.models.sphere_decoder import SphereSurface, supported_load
+from pgr.metrics import full_force_metrics
+from pgr.data.sphere_priors import closing_targets
 
 
 class ReleaseResidualTest(unittest.TestCase):

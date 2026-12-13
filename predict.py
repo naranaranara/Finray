@@ -1,0 +1,72 @@
+"""Predict Fin Ray forces and shapes for a validation or approved test split."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from functools import partial
+from threadpoolctl import threadpool_limits
+
+from pgr import finray as base
+from pgr.cli import input_parser, inputs
+from pgr.data.protocol import ROOT
+from pgr.replay import replay as replay_checkpoint
+
+
+def main():
+    parser = input_parser(__doc__)
+    parser.add_argument("--checkpoint-dir", type=Path, help="Defaults to the released weights for this seed")
+    parser.add_argument("--update", type=int, help="Replay this checkpoint (defaults to the last scheduled update)")
+    parser.add_argument("--release-residual", choices=("supported", "legacy"),
+                        help="Published one-shot sphere replay: suppress residuals at zero R2 load (default), or use the original additive output")
+    settling = parser.add_mutually_exclusive_group()
+    settling.add_argument("--settling-table", type=Path, help="Override the released first-second TRAIN surface table")
+    settling.add_argument("--static-sag", action="store_true", help="Use the static sag shape throughout the replay")
+    parser.add_argument("--closing-table", type=Path, help="Optional TRAIN sphere-Z table for the closing stroke")
+    parser.add_argument("--split", choices=("validation", "test"), default="validation", help="Replay split")
+    parser.add_argument("--approve-test", action="store_true", help="Required for a test-split replay")
+    parser.add_argument("--telemetry", type=Path, help="Replay only: write per-query equilibrium/projection CSV")
+    args = parser.parse_args()
+    if args.split == "test" and not args.approve_test:
+        parser.error("Test replay requires --approve-test")
+    settings, queries, tables = inputs(args, parser)
+    if args.split == "test":
+        settings = dict(settings, test_ids=base.read(base.DATA / "manifest.json")["split"]["test"])
+    if settings.get("object_class") == "rigid_cup" and not args.checkpoint_dir:
+        parser.error("Cup replay requires --checkpoint-dir from the trained cup run")
+    release_options = args.release_residual or args.settling_table or args.static_sag or args.closing_table
+    with threadpool_limits(limits=1):
+        if args.output.exists():
+            parser.error("--output must be a new directory for each replay")
+        folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
+        update = args.update or 42000
+        if (update == 42000 and args.object_surfaces is None
+                and settings.get("object_class") != "rigid_cup"):
+            seal = f"update_{update:06d}.json"
+            published = ROOT / "checkpoints" / f"seed_{args.seed}" / seal
+            is_release = base.read(folder / seal)["checkpoint_sha256"] == base.read(published)["checkpoint_sha256"]
+        else:
+            is_release = False
+        if release_options and not is_release:
+            parser.error("Released sphere options require the published weights and original object geometry")
+        if is_release:
+            queries = partial(queries, release_residual=args.release_residual or "supported",
+                              settling_table=args.settling_table, closing_table=args.closing_table,
+                              static_sag=args.static_sag)
+        replay = partial(replay_checkpoint, update=update, settings=settings, split=args.split)
+        if args.telemetry is None:
+            replay(folder, args.output, queries, tables)
+            return
+        import csv
+        with args.telemetry.open("x", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("phase", "case", "frame", "status", "projection", "shift_mm",
+                             "residual_left_mN", "residual_right_mN", "raw_left_mN", "raw_right_mN",
+                             "load_left_mN", "load_right_mN", "projection_change_left_mN",
+                             "projection_change_right_mN"))
+            logged = partial(queries, writer=writer, phase=args.split)
+            replay(folder, args.output, logged, tables)
+
+
+if __name__ == "__main__":
+    main()

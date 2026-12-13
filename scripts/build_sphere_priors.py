@@ -9,7 +9,7 @@ import numpy as np
 
 
 def build(dataset, output, exclude_diameter_mm=None):
-    ids = json.loads((Path(__file__).resolve().parents[1]/"model/protocol.json").read_bytes())["train_ids"]
+    ids = json.loads((Path(__file__).resolve().parents[1]/"configs/protocol.json").read_bytes())["train_ids"]
     if not set(ids) <= set(json.loads((dataset/"manifest.json").read_bytes())["split"]["train"]):
         raise ValueError("Published training cases must belong to the dataset training split")
     if exclude_diameter_mm is not None:

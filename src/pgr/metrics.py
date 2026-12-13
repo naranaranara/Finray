@@ -3,17 +3,13 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
 import hashlib
-import os
 from pathlib import Path
 import torch
 import numpy as np
-from dataset_config import grasp_criteria, load_protocol
-from object_surface import build_surface, mesh_spec
+from pgr.data.protocol import CONFIG_DIR, DATA, grasp_criteria, load_protocol
+from pgr.geometry.object_surface import build_surface, mesh_spec
 from scipy.spatial.transform import Rotation
 
-OUT = Path(__file__).resolve().parent
-
-DATA = Path(os.environ.get("FINRAY_DATA", OUT.parent / "data" / "finray_sofa_settled_floor_v2"))
 NS = 7104
 LIFT = 51e-6
 SIDES = ("left", "right")
@@ -22,7 +18,7 @@ HOLD = range(451, 651)
 def read(path):
     return json.loads(path.read_text(encoding="utf8"))
 
-CASES = read(OUT / "protocol.json")["validation_ids"]
+CASES = read(CONFIG_DIR / "protocol.json")["validation_ids"]
 
 
 class Trajectories:
@@ -274,7 +270,7 @@ def score_root(root, digest, ids=CASES, extra=None):
                 outcomes=nodes["outcomes"], near_contact_node_error_mm=extra["near_contact_node_error_mm"],
                 all_finger_node_error_mm=extra["all_node_error_mm"], near_face_gap_mae_um=extra["near_face_gap_mae_um"],
                 groups=groups)
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("predictions", type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)

@@ -7,7 +7,7 @@ import torch
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import splu
 
-from object_surface import build_surface, mesh_spec
+from pgr.geometry.object_surface import build_surface, mesh_spec
 
 
 def _reference_finger(reference, side, young, poisson):
@@ -124,8 +124,8 @@ def case_surface(cid, case, specs, cache, frozen):
     # Match the known inputs to the published condition before reusing a gate.
     # The frozen table is verified by base.pi_table before it reaches this code.
     if "seals" not in cache:
-        import base
-        cache["seals"] = base.read(base.OUT/"pi_values.json")["input_sha256"]
+        from pgr import finray as base
+        cache["seals"] = base.read(base.CONFIG_DIR/"pi_values.json")["input_sha256"]
     seals = cache["seals"]
     matched = sphere and cid in frozen and all(
         f"{cid}/{name}" in seals and raw.record["files"].get("source_metadata/"+name) == seals[f"{cid}/{name}"]

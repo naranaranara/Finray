@@ -2,9 +2,9 @@
 from copy import copy
 import torch
 
-from decoder import FORCE_SCALE, FullQueries, project_loads, supported_load
-import sphere_equilibrium as sphere_r2
-from sphere_equilibrium import ContactSurface as SphereSurface
+from pgr.models.decoder import FORCE_SCALE, FullQueries, project_loads, supported_load
+from pgr.contact import sphere_equilibrium as sphere_r2
+from pgr.contact.sphere_equilibrium import ContactSurface as SphereSurface
 
 
 def sphere_projection(raw, normals, weight):

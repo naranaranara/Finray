@@ -2,10 +2,11 @@ from copy import copy
 from dataclasses import replace
 import numpy as np
 import torch
-from mesh_contact import MeshFinger
-import base
-import equilibrium as E
-from quadratic_response import QuadraticResponse
+from pgr.contact.mesh import MeshFinger
+from pgr import finray as base
+from pgr.data.protocol import ROOT
+from pgr.contact import equilibrium as E
+from pgr.models.quadratic_response import QuadraticResponse
 from pgr.inference_sofa import _apply_sphere_residual, _sphere_residual_prior
 from pgr.models.grip import mesh_geometry, spatial_pool_geometry
 
@@ -251,12 +252,12 @@ class FullQueries(base.MatchedQueries):
 def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check", object_surfaces=None,
                  tables_manifest=None, project_in_training=True, quadratic=True, release_residual=None,
                  settling_table=None, closing_table=None, static_sag=False):
-    manifest = base.read(tables_manifest or base.OUT / "tables_manifest.json")
+    manifest = base.read(tables_manifest or base.CONFIG_DIR / "tables_manifest.json")
     surface_cls, query_cls = E.ContactSurface, FullQueries
     if release_residual is not None:
         if release_residual not in ("supported", "legacy"):
             raise ValueError(f"Unknown released sphere residual rule: {release_residual}")
-        from released_sphere import ReleasedQueries, SphereSurface
+        from pgr.models.sphere_decoder import ReleasedQueries, SphereSurface
         surface_cls, query_cls = SphereSurface, ReleasedQueries
     for side, table in zip(("left", "right"), tables):
         surface = table["surface"] = surface_cls(table)
@@ -266,20 +267,20 @@ def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=No
         table["quadratic"] = (QuadraticResponse(quadratic_dir / f"{side}.npz", manifest[side]["sha256"], table["G"])
                               if quadratic else torch.zeros_like)
     pi = base.pi_table()
-    from mesh_prior import case_surface
+    from pgr.geometry.mesh_prior import case_surface
     if (settling_table or closing_table) and release_residual is None:
         raise ValueError("Sphere lookup tables require released one-shot inference")
     if static_sag and settling_table:
         raise ValueError("Choose either static sag or a settling table")
     if release_residual == "supported" and not static_sag and settling_table is None:
-        settling_table = base.OUT.parent / "checkpoints" / "sphere_settling.npz"
+        settling_table = ROOT / "checkpoints" / "sphere_settling.npz"
     prior_hashes = {name: base.file_hash(path) for name, path in
                     (("settling", settling_table), ("closing", closing_table)) if path}
     if settling_table:
-        from sphere_priors import load_settling
+        from pgr.data.sphere_priors import load_settling
         settling = load_settling(settling_table, tables)
     if closing_table:
-        from sphere_priors import closing_targets
+        from pgr.data.sphere_priors import closing_targets
         with np.load(closing_table) as a:
             closing = dict(a)
     cache, queries = {}, {}

@@ -31,3 +31,6 @@ __pycache__/
 /tests/test_contact_energy.py
 /tests/test_contact_rollout.py
 /tests/test_split_tail.py
+
+# Local pre-migration runs load their original layout.
+/model/
