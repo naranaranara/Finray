@@ -264,6 +264,10 @@ def replay(folder, replay_folder, query_factory, load_tables, update=42000, sett
         record = dict(object_surface=query.surface_spec, pi=query.pi_row, count=650, frame_step=1, sequential_feedback=0, numeric_rescues=0, case=cid,
                       checkpoint_sha256=seal["checkpoint_sha256"], decoder_sha256=code_sha256,
                       loop_seconds=perf_counter() - begin, **extra)
+        if hasattr(query, "release_residual"):
+            record.update(contact_geometry="analytic_sphere", residual_rule=query.release_residual)
+        if hasattr(query, "prior_hashes"):
+            record["train_prior_sha256"] = query.prior_hashes
         (case_folder / "rollout.tmp").write_text(json.dumps(record, indent=2) + "\n", encoding="utf8")
         (case_folder / "rollout.tmp").rename(case_folder / "rollout.json")
         print("Fin Ray", update, cid, f"{record['loop_seconds']:.1f}s", flush=True)

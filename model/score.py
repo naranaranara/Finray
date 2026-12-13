@@ -26,7 +26,7 @@ CASES = read(OUT / "protocol.json")["validation_ids"]
 
 
 class Trajectories:
-    def __init__(self, cid, folder):
+    def __init__(self, cid, folder, device="cpu"):
         meta = read(folder/"rollout.json")
         data = DATA / "cases" / cid
         self.controls = np.load(data / "controls.npy", mmap_mode="r")
@@ -34,7 +34,8 @@ class Trajectories:
         if spec is None:
             spec = read(data / "case.json").get("object_surface", {"kind": "sphere_mesh"})
         torch.set_num_threads(1)
-        self.mesh = build_surface(mesh_spec(spec, self.controls[0, 18]), "cpu", data)
+        self.device = device
+        self.mesh = build_surface(mesh_spec(spec, self.controls[0, 18]), device, data)
         self.predicted = np.load(folder / "positions.npy", mmap_mode="r")
         self.relative_rotations = np.load(folder / "rotations.npy", mmap_mode="r")
         assert len(self.predicted) == len(self.relative_rotations) == 650
@@ -65,15 +66,15 @@ class Trajectories:
 
     def face_gaps(self, frame, cutoff, required=None):
         x,center,rotation = frame
-        tensor = torch.as_tensor
+        tensor = lambda a: torch.as_tensor(np.ascontiguousarray(a), device=self.device)
         keep = None if required is None else tensor(required)
-        return self.mesh.triangle_gaps(tensor(x[self.faces]),tensor(rotation),tensor(center),cutoff,keep).numpy()
+        return self.mesh.triangle_gaps(tensor(x[self.faces]),tensor(rotation),tensor(center),cutoff,keep).cpu().numpy()
 
     def node_gaps(self, frame):
         x,center,rotation = frame
         nodes = x[~self.sphere]
-        return self.mesh.distance(torch.as_tensor(nodes),torch.as_tensor(rotation),
-                                  torch.as_tensor(center),cutoff=.003).numpy()
+        tensor = lambda a: torch.as_tensor(np.ascontiguousarray(a), device=self.device)
+        return self.mesh.distance(tensor(nodes),tensor(rotation),tensor(center),cutoff=.003).cpu().numpy()
 
     def floor_gap(self, frame, floor):
         _,center,rotation = frame
@@ -110,7 +111,7 @@ def task(rows,ref,step):
         final_speed_mm_s=1000*tail_speed,first_lift_frame=lift_frames[0] if lift_frames else None,
         above_at_lift_start=next(r["floor_m"]>LIFT for r in rows if r["frame"]==250))
 
-def sofa_hold(cid):
+def sofa_hold(cid, frames=HOLD):
     import h5py
     record = read(DATA / "cases" / cid / "case.json")
     dt = record["dt_s"]
@@ -120,12 +121,28 @@ def sofa_hold(cid):
         raise ValueError(f"Contact times do not align with prepared frames for {cid}")
     out = {}
     with h5py.File(DATA / "source_contacts" / f"{cid}.h5", "r") as h:
-        for f in HOLD:
+        for f in frames:
             native = f * stride
             g = h["frames"][f"{native:06d}"]
             assert g.attrs["solver_step_index"] == native
             out[f] = np.array([g["forces"][f"{s}_sphere/force_on_sphere_world_N"][:].sum(0) for s in SIDES])
     return out
+
+
+def full_force_metrics(predicted, truth):
+    """Input arrays contain world-frame loads on the sphere, in newtons."""
+    err = np.linalg.norm(predicted - truth, axis=-1) * 1000
+    mag = np.linalg.norm(predicted, axis=-1) * 1000
+    actual = np.linalg.norm(truth, axis=-1) * 1000
+    off = actual <= .001
+    weak = ~off & (actual <= .1)
+    strong = actual > 1.
+    active = mag > .001
+    return dict(finger_frames=int(err.size), mean_vector_error_mN=float(err.mean()),
+                loaded_vector_error_mN=float(err[~off].mean()) if (~off).any() else None,
+                off_n=int(off.sum()), off_mean_force_mN=float(mag[off].mean()) if off.any() else None,
+                false_n=int((off & active).sum()), weak_n=int(weak.sum()), weak_hits=int((weak & active).sum()),
+                strong_n=int(strong.sum()), strong_misses=int((strong & ~active).sum()))
 
 
 def range_stats(pred, true):
@@ -146,9 +163,9 @@ def range_stats(pred, true):
 
 
 def extra_case(args):
-    root, cid = args
+    root, cid, device = args if len(args) == 3 else (*args, "cpu")
     active_gap, near_gap = 50e-6, 1e-3
-    t = Trajectories(cid, Path(root) / cid)
+    t = Trajectories(cid, Path(root) / cid, device)
     acc = dict(bias_sum=0., bias_sq=0., bias_area=0., near_abs=0., near_area=0., max_pen=0., node_near=0., node_near_n=0,
                node_all=0., node_all_n=0)
     for index in range(1, 651):
@@ -172,9 +189,14 @@ def extra_case(args):
     return acc
 
 
-def extras(root, ids):
-    with ProcessPoolExecutor(max_workers=4) as pool:
-        parts = list(pool.map(extra_case, [(str(root), cid) for cid in ids]))
+def extras(root, ids, device="cpu"):
+    """Face-gap and node metrics. On a GPU device the cases run in sequence."""
+    jobs = [(str(root), cid, device) for cid in ids]
+    if device == "cpu":
+        with ProcessPoolExecutor(max_workers=4) as pool:
+            parts = list(pool.map(extra_case, jobs))
+    else:
+        parts = [extra_case(job) for job in jobs]
     tot = {k: (max(p[k] for p in parts) if k == "max_pen" else sum(p[k] for p in parts)) for k in parts[0]}
     mean = tot["bias_sum"] / tot["bias_area"] if tot["bias_area"] else None
     return dict(contact_face_bias_um=1e6 * mean if mean is not None else None, contact_face_rms_um=1e6 * (tot["bias_sq"] / tot["bias_area"]) ** .5 if tot["bias_area"] else None,
@@ -217,14 +239,17 @@ def score_prediction(root, expected, ids=CASES):
              near_contact_node_error_mm=1000*sum(p['near_sum'] for p in parts)/near_count if near_count else None,
              all_node_error_mm=1000*sum(p['all_sum'] for p in parts)/sum(p['all_n'] for p in parts),cases=parts)
 
-def score_root(root, digest, ids=CASES):
+def score_root(root, digest, ids=CASES, extra=None):
     nodes = score_prediction(root, digest, ids)
-    extra = extras(root, ids)
+    extra = extras(root, ids) if extra is None else extra
     pred, truth, groups = [], [], {}
+    full_pred, full_truth = [], []
     net_y = []
     for cid in ids:
         force = np.load(root / cid / "force_on_sphere_N.npy")
-        sofa = sofa_hold(cid)
+        sofa = sofa_hold(cid, range(1, len(force) + 1))
+        full_pred.append(force)
+        full_truth.append(np.stack(list(sofa.values())))
         actual = np.stack([sofa[t] for t in HOLD])
         estimate = force[np.asarray(HOLD) - 1]
         truth.extend(actual.reshape(-1, 3))
@@ -245,7 +270,8 @@ def score_root(root, digest, ids=CASES):
     hold["mean_abs_y_mN"] = float(1e3 * np.abs((pred - truth)[contact, 1]).mean()) if contact.any() else None
     hold["mean_vector_error_mN"] = float(1e3 * np.linalg.norm((pred - truth)[contact], axis=1).mean()) if contact.any() else None
     hold["mean_abs_net_y_on_sphere_mN"] = float(np.abs(np.concatenate(net_y)).mean()) if net_y else None
-    return dict(hold=hold, outcomes=nodes["outcomes"], near_contact_node_error_mm=extra["near_contact_node_error_mm"],
+    return dict(hold=hold, full_trajectory=full_force_metrics(np.stack(full_pred), np.stack(full_truth)),
+                outcomes=nodes["outcomes"], near_contact_node_error_mm=extra["near_contact_node_error_mm"],
                 all_finger_node_error_mm=extra["all_node_error_mm"], near_face_gap_mae_um=extra["near_face_gap_mae_um"],
                 groups=groups)
 if __name__ == "__main__":
@@ -256,12 +282,32 @@ if __name__ == "__main__":
     parser.add_argument("--dataset-protocol", type=Path, help="Use the same validation_ids as replay")
     parser.add_argument("--split", choices=("validation", "test"), default="validation",
                         help="test scores the dataset manifest's test IDs")
+    parser.add_argument("--extras-only", action="store_true",
+                        help="Write only the face-gap/node extras to --output (no SOFA force files needed)")
+    parser.add_argument("--device", default="cpu", help="Device for --extras-only, e.g. cuda")
+    parser.add_argument("--extras", type=Path, help="Use extras precomputed by --extras-only for this replay")
     args = parser.parse_args()
     digest = hashlib.sha256(args.checkpoint.read_bytes()).hexdigest()
     if args.split == "test":
         ids = read(DATA / "manifest.json")["split"]["test"]
     else:
         ids = load_protocol(args.dataset_protocol)["validation_ids"] if args.dataset_protocol else CASES
-    metrics = score_root(args.predictions, digest, ids)
+    if args.extras_only:
+        # Compute first: the output file appears only once it is complete.
+        if args.output.exists():
+            raise FileExistsError(args.output)
+        saved = dict(predictions=str(args.predictions.resolve()), checkpoint_sha256=digest, device=args.device,
+                     ids=ids, extras=extras(args.predictions, ids, args.device))
+        with args.output.open("x", encoding="utf8") as stream:
+            json.dump(saved, stream, indent=2, allow_nan=False)
+        raise SystemExit
+    extra = None
+    if args.extras:
+        saved = read(args.extras)
+        if (saved["checkpoint_sha256"] != digest or saved["ids"] != ids
+                or Path(saved["predictions"]) != args.predictions.resolve()):
+            raise ValueError("Precomputed extras belong to a different replay")
+        extra = saved["extras"]
+    metrics = score_root(args.predictions, digest, ids, extra)
     with args.output.open("x", encoding="utf8") as stream:
         json.dump(dict(checkpoint_sha256=digest, trained=metrics), stream, indent=2, allow_nan=False)

@@ -4,6 +4,7 @@ __pycache__/
 !/checkpoints/seed_*/update_042000.pt
 *.npy
 *.npz
+!/checkpoints/sphere_settling.npz
 *.h5
 *.log
 *.jsonl

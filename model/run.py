@@ -63,10 +63,19 @@ def main():
                         help="Training-only JSON with time_s and fraction for unloaded sag. Stored in checkpoint.")
     parser.add_argument("--checkpoints", help="Comma-separated update schedule overriding 4200,14000,28000,42000 (smoke tests)")
     parser.add_argument("--update", type=int, help="Replay this checkpoint (defaults to the last scheduled update)")
+    parser.add_argument("--release-residual", choices=("supported", "legacy"),
+                        help="Published one-shot sphere replay: suppress residuals at zero R2 load (default), or use the original additive output")
+    settling = parser.add_mutually_exclusive_group()
+    settling.add_argument("--settling-table", type=Path, help="Override the released first-second TRAIN surface table")
+    settling.add_argument("--static-sag", action="store_true", help="Use the static sag shape throughout the replay")
+    parser.add_argument("--closing-table", type=Path, help="Optional TRAIN sphere-Z table for the closing stroke")
     parser.add_argument("--split", choices=("validation", "test"), default="validation", help="Replay split")
     parser.add_argument("--approve-test", action="store_true", help="Required for a test-split replay")
     parser.add_argument("--telemetry", type=Path, help="Replay only: write per-query equilibrium/projection CSV")
     args = parser.parse_args()
+    release_options = args.release_residual or args.settling_table or args.static_sag or args.closing_table
+    if args.command != "replay" and release_options:
+        parser.error("Released sphere options apply to replay only")
     if args.sag_profile and args.command != "train":
         parser.error("Replay uses the sag profile stored in the checkpoint")
     if args.command == "replay" and args.contact_energy != "off" and (
@@ -112,6 +121,19 @@ def main():
                 parser.error("--output must be a new directory for each replay")
             folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
             update = args.update or training.CHECKPOINTS[-1]
+            if (update == 42000 and surfaces is None and args.contact_energy == "off"
+                    and settings.get("object_class") != "rigid_cup"):
+                seal = f"update_{update:06d}.json"
+                published = ROOT / "checkpoints" / f"seed_{args.seed}" / seal
+                is_release = base.read(folder / seal)["checkpoint_sha256"] == base.read(published)["checkpoint_sha256"]
+            else:
+                is_release = False
+            if release_options and not is_release:
+                parser.error("Released sphere options require the published weights and original object geometry")
+            if is_release:
+                queries = partial(queries, release_residual=args.release_residual or "supported",
+                                  settling_table=args.settling_table, closing_table=args.closing_table,
+                                  static_sag=args.static_sag)
             replay = partial(training.replay, update=update, settings=settings, split=args.split,
                              contact_energy=args.contact_energy, energy_weights=args.energy_weights)
             if args.telemetry is None:

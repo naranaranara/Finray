@@ -12,6 +12,9 @@ from pgr.models.grip import mesh_geometry, spatial_pool_geometry
 FORCE_SCALE = 0.01
 CUTOFF = 0.2
 
+def supported_load(geo, residual):
+    return geo + torch.where((geo == 0).all(dim=1, keepdim=True), 0., residual)
+
 def skew(n):
     z = n.new_zeros(())
     return torch.stack((torch.stack((z, -n[2], n[1])), torch.stack((n[2], z, -n[0])),
@@ -233,12 +236,18 @@ class FullQueries(base.MatchedQueries):
                                 (loads.detach() - raw.detach()).norm(dim=1))).mul(1000).tolist()
             self.writer.writerow([self.phase if not torch.is_grad_enabled() else "train",
                                   self.case_id, index + 1, status, state, *values])
+        return sphere, self.finger_shapes(surfaces, patches, old, loads, commands)
+
+    def finger_shapes(self, surfaces, patches, old, loads, commands):
         responses = []
-        for s, curvature, patch, original, total, command in zip(
-                surfaces, self.curvatures, patches, old, loads, commands):
+        # At inference both displacement terms vanish for an exactly zero load.
+        # Training still needs the derivative of the linear response at zero.
+        deform = [True] * len(loads) if torch.is_grad_enabled() else loads.ne(0).any(dim=1).tolist()
+        for s, curvature, patch, original, total, command, active in zip(
+                surfaces, self.curvatures, patches, old, loads, commands, deform):
             support = patch if len(patch.nodes) else original
             shape = s.sag
-            if len(support.nodes):
+            if active and len(support.nodes):
                 cols = s.dofs(support.nodes)
                 if self.row_layout:
                     field = (support.weights.to(total)[:, None] * total).flatten() @ s.response_rows.index_select(0, cols)
@@ -247,13 +256,20 @@ class FullQueries(base.MatchedQueries):
                     linear = s.displacement(None, cols, support.weights.to(total), total)
                 shape = shape + linear + curvature(linear)
             responses.append((shape + command, total))
-        return sphere, responses
+        return responses
 
 def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check", object_surfaces=None,
-                 tables_manifest=None, project_in_training=True, quadratic=True):
+                 tables_manifest=None, project_in_training=True, quadratic=True, release_residual=None,
+                 settling_table=None, closing_table=None, static_sag=False):
     manifest = base.read(tables_manifest or base.OUT / "tables_manifest.json")
+    surface_cls, query_cls = E.ContactSurface, FullQueries
+    if release_residual is not None:
+        if release_residual not in ("supported", "legacy"):
+            raise ValueError(f"Unknown released sphere residual rule: {release_residual}")
+        from released_sphere import ReleasedQueries, SphereSurface
+        surface_cls, query_cls = SphereSurface, ReleasedQueries
     for side, table in zip(("left", "right"), tables):
-        surface = table["surface"] = E.ContactSurface(table)
+        surface = table["surface"] = surface_cls(table)
         if row_layout:
             surface.response_rows = surface.G.T.contiguous()
         # quadratic=False is the linear sag-state ablation: same loads, balance and projection.
@@ -261,10 +277,40 @@ def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=No
                               if quadratic else torch.zeros_like)
     pi = base.pi_table()
     from mesh_prior import case_surface
+    if (settling_table or closing_table) and release_residual is None:
+        raise ValueError("Sphere lookup tables require released one-shot inference")
+    if static_sag and settling_table:
+        raise ValueError("Choose either static sag or a settling table")
+    if release_residual == "supported" and not static_sag and settling_table is None:
+        settling_table = base.OUT.parent / "checkpoints" / "sphere_settling.npz"
+    prior_hashes = {name: base.file_hash(path) for name, path in
+                    (("settling", settling_table), ("closing", closing_table)) if path}
+    if settling_table:
+        from sphere_priors import load_settling
+        settling = load_settling(settling_table, tables)
+    if closing_table:
+        from sphere_priors import closing_targets
+        with np.load(closing_table) as a:
+            closing = dict(a)
     cache, queries = {}, {}
     for cid, case in cases.items():
         mesh, row, spec = case_surface(cid, case, object_surfaces, cache, pi)
-        queries[cid] = FullQueries(case, row, norm, tables, mesh)
+        if release_residual is not None and spec["kind"] != "sphere_mesh":
+            raise ValueError(f"Released sphere contact requires a sphere for {cid}")
+        queries[cid] = query_cls(case, row, norm, tables, mesh)
+        if release_residual is not None:
+            queries[cid].release_residual = release_residual
+        q = queries[cid]
+        if prior_hashes:
+            q.prior_hashes = prior_hashes
+        if settling_table:
+            for f, h in zip(q.fingers, settling):
+                if not torch.allclose(h[0], q.problem.X[f["obs"]], rtol=0, atol=1e-7):
+                    raise ValueError("Settling table and initial finger mesh differ")
+            q.settling_shapes = settling
+        if closing_table:
+            q.closing_targets = closing_targets(closing, q.radii[0], float(q.rest_com[2]),
+                                                float(q.raw[0,19]), q.raw[:,[11,14]].cpu().numpy(), q.durations)
         queries[cid].surface_spec = spec
         queries[cid].pi_row = row
     for cid, q in queries.items():
