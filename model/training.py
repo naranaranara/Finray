@@ -72,11 +72,8 @@ def prepare_endpoint(case, norm, index, config):
 
 def train(seed, dest, source, query_factory, load_tables, start=0, settings=None,
           arm="G_equilibrium_quadratic_full", tables_manifest=None, projection_training="on", quadratic="on",
-          split_tail=False, contact_energy="off", energy_weights=None, sag_profile=None):
+          split_tail=False, sag_profile=None):
     settings = base.SPLITS if settings is None else settings
-    kind = "cup" if settings.get("object_class") == "rigid_cup" else "sphere"
-    if energy_weights is not None and (start or contact_energy == "off"):
-        raise ValueError("Energy weights require a new energy training run")
     if start:
         if start not in CHECKPOINTS[:-1]:
             raise ValueError(f"No remaining scheduled training after update {start}")
@@ -101,9 +98,6 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
         raise ValueError("Initial parameters do not match the seed's recorded digest")
     if start and config.get("split_tail", False) != split_tail:
         raise ValueError("Resume requires the original split_tail setting")
-    if start and (config.get("contact_energy", "off") != contact_energy
-                  or config.get("energy_geometry", kind) != kind):
-        raise ValueError("Resume requires the original energy mode and geometry")
     opt_state = payload["optimizer_state"]
     if not start and split_tail:
         if opt_state["state"] or len(opt_state["param_groups"]) != 1:
@@ -111,16 +105,6 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
         model.split_force_tail()
         config = dict(config, split_tail=True)
         # Keep the source optimizer options and bind the enlarged parameter list.
-        opt_state["param_groups"][0]["params"] = list(range(sum(1 for _ in model.parameters())))
-    if not start and contact_energy != "off":
-        from contact_energy import attach
-        if opt_state["state"] or len(opt_state["param_groups"]) != 1:
-            raise ValueError("Energy initialization requires fresh single-group Adam")
-        with torch.random.fork_rng(devices=[]):
-            torch.random.default_generator.manual_seed(seed)
-            attach(model, kind, contact_energy, energy_weights)
-        config = dict(config, contact_energy=contact_energy, energy_geometry=kind,
-                      energy_init_sha256=base.file_hash(energy_weights) if energy_weights else None)
         opt_state["param_groups"][0]["params"] = list(range(sum(1 for _ in model.parameters())))
     optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
     optimizer.load_state_dict(opt_state)
@@ -151,9 +135,6 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                  code_sha256=base.file_hash(Path(__file__)), base_code_sha256=base.file_hash(Path(base.__file__)),
                  tables_manifest=json.loads(Path(tables_manifest or OUT / "tables_manifest.json").read_text(encoding="utf-8")),
                  projection_training=projection_training, quadratic=quadratic, split_tail=split_tail)
-    if contact_energy != "off":
-        setup.update(contact_energy=contact_energy, energy_geometry=kind,
-                     energy_init_sha256=config.get("energy_init_sha256"))
     if "sag_profile" in config:
         setup["sag_profile"] = config["sag_profile"]
     if settings.get("object_class") == "rigid_cup":
@@ -217,22 +198,9 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
                 print(arm, seed, update, f"{perf_counter() - begin:.1f}s", flush=True)
 
 @torch.no_grad()
-def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation",
-           contact_energy="off", energy_weights=None):
+def replay(folder, replay_folder, query_factory, load_tables, update=42000, settings=None, split="validation"):
     model, norm, payload, seal = base.restore(folder, update, DEVICE)
-    if contact_energy != "off" or energy_weights is not None:
-        if split != "validation" or energy_weights is None or contact_energy == "off":
-            raise ValueError("External energy weights require a mode and validation replay")
-        from contact_energy import attach
-        kind = "cup" if (settings or {}).get("object_class") == "rigid_cup" else "sphere"
-        attach(model, kind, contact_energy, energy_weights)
     extra = {}
-    if hasattr(model, "contact_energy"):
-        import contact_energy as energy_module
-        extra = dict(contact_energy=model.model_config["contact_energy"],
-                     energy_geometry=model.contact_energy.kind,
-                     energy_code_sha256=base.file_hash(Path(energy_module.__file__)),
-                     external_energy_sha256=base.file_hash(energy_weights) if energy_weights else None)
     model.eval().requires_grad_(False)
     cases, audit = base.load_cases(split, DEVICE, settings)
     queries = query_factory(cases, norm, load_tables(DEVICE))

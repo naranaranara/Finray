@@ -11,8 +11,23 @@ __pycache__/
 /data/
 /predictions/
 /training/
-/model/contact_rollout/build/
-!/checkpoints/contact_rollout/seed_*/contact.pt
-!/checkpoints/contact_rollout/seed_*/update_004200.pt
-!/model/contact_rollout/boundary_commands.npz
 *.egg-info/
+
+# Local copies of archived comparison runs
+/checkpoints/contact_rollout
+/docs/CONTACT_ROLLOUT.md
+/docs/ONE_SHOT_VALIDATION.md
+/model/contact_energy.py
+/model/contact_rollout
+/model/replay_contact_gnn.py
+/model/train_contact_gnn.py
+/model/task_references.json
+/results/contact_rollout/
+/results/seed_11.json
+/results/seed_23.json
+/results/seed_47.json
+/src/pgr/physics
+/src/pgr/evaluation
+/tests/test_contact_energy.py
+/tests/test_contact_rollout.py
+/tests/test_split_tail.py

@@ -77,9 +77,6 @@ def model_for(config, norm):
     model.model_config["matched_lift_film"] = True
     if config.get("split_tail", False):
         model.split_force_tail()
-    if config.get("contact_energy", "off") != "off":
-        from contact_energy import attach
-        attach(model, config["energy_geometry"], config["contact_energy"])
     return model
 
 

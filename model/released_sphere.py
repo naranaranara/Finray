@@ -35,9 +35,7 @@ class ReleasedQueries(FullQueries):
         self.closing_targets = None
 
     @torch.no_grad()
-    def contact_geometry(self, sphere, output, index, rotation, energy=None):
-        if energy is not None:
-            raise ValueError("Released sphere replay requires the R2 geometric prior")
+    def contact_geometry(self, sphere, output, index, rotation):
         center = sphere.mean(0)
         if self.closing_targets is not None:
             target, blend = self.closing_targets[index]

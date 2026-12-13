@@ -157,7 +157,7 @@ class FullQueries(base.MatchedQueries):
             sphere = sphere + sphere.new_tensor([self.offset[index], 0., 0.])
         point = (self.initial.q + condition.dt * self.initial.velocity).clone()
         sphere, responses = self.contact_geometry(
-            sphere, output, index, rotation, getattr(model, "contact_energy", None))
+            sphere, output, index, rotation)
         point.index_copy_(0, self.sphere, sphere)
         forces = []
         for finger, (shape, F) in zip(self.fingers, responses):
@@ -187,7 +187,7 @@ class FullQueries(base.MatchedQueries):
                     patches = E.patches_at(geom, center + E.z_shift(shift), commands, orientation)
         return old, patches, shift, status, torch.stack([p.geo for p in patches]), residual
 
-    def contact_geometry(self, sphere, output, index, rotation, energy=None):
+    def contact_geometry(self, sphere, output, index, rotation):
         center = sphere.double().mean(0) - rotation @ self.cloud_offset
         commands = self.raw[index, 9:15].reshape(2, 3) + self.finger_offsets
         orientation = rotation @ self.rest_rotation
@@ -196,18 +196,8 @@ class FullQueries(base.MatchedQueries):
         surfaces = self.surfaces_at(index)
         geom = [MeshFinger(surface, self.object_mesh, center - cmd, orientation, stroke)
                 for surface, cmd, stroke in zip(surfaces, commands, closing)]
-        if energy is None:
-            old, patches, shift, status, geo, residual = self.r2_loads(
-                geom, center, commands, orientation, output)
-        else:
-            import contact_energy
-            for finger in self.fingers:
-                if "energy_edges" not in finger:
-                    finger["energy_edges"] = contact_energy.surface_edges(
-                        self.problem.faces.cpu().numpy(), finger["obs"], len(self.problem.X))
-            old, patches, shift, status, geo, residual = contact_energy.decode(
-                energy, self.surface_spec, geom, center, commands, orientation,
-                self.fingers, output, FORCE_SCALE, center[0] - self.rest_com[0] > E.LIFT)
+        old, patches, shift, status, geo, residual = self.r2_loads(
+            geom, center, commands, orientation, output)
         if status in ("balanced", "boundary"):
             sphere = sphere + E.z_shift(shift).to(sphere)
         self.last_status, self.last_shift = status, shift.detach()

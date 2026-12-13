@@ -54,10 +54,6 @@ def main():
                         help="off uses the linear sag-state shape response (ablation)")
     parser.add_argument("--split-tail", action="store_true",
                         help="Train with four shared blocks and separate two-block force and pose tails")
-    parser.add_argument("--contact-energy", choices=("off", "graph", "points"), default="off",
-                        help="Use a learned axial contact law instead of R2 (default off)")
-    parser.add_argument("--energy-weights", type=Path,
-                        help="Matching pilot encoder weights for initialization or frozen validation")
     parser.add_argument("--arm", default="G_equilibrium_quadratic_full", help="Label stored in setup.json")
     parser.add_argument("--sag-profile", type=Path,
                         help="Training-only JSON with time_s and fraction for unloaded sag. Stored in checkpoint.")
@@ -78,11 +74,6 @@ def main():
         parser.error("Released sphere options apply to replay only")
     if args.sag_profile and args.command != "train":
         parser.error("Replay uses the sag profile stored in the checkpoint")
-    if args.command == "replay" and args.contact_energy != "off" and (
-            args.split != "validation" or not args.energy_weights):
-        parser.error("An external energy encoder requires validation replay and --energy-weights")
-    if args.energy_weights and args.contact_energy == "off":
-        parser.error("--energy-weights requires --contact-energy graph or points")
     if args.command == "replay" and args.split_tail:
         parser.error("Replay reads the branch structure from the checkpoint. Omit --split-tail.")
     if args.checkpoints:
@@ -113,15 +104,14 @@ def main():
             training.train(args.seed, args.output, args.init_dir, queries, tables, settings=settings,
                            arm=args.arm, tables_manifest=args.tables_manifest,
                            projection_training=args.projection_training, quadratic=args.quadratic,
-                           split_tail=args.split_tail, contact_energy=args.contact_energy,
-                           energy_weights=args.energy_weights,
+                           split_tail=args.split_tail,
                            sag_profile=base.read(args.sag_profile) if args.sag_profile else None)
         else:
             if args.output.exists():
                 parser.error("--output must be a new directory for each replay")
             folder = args.checkpoint_dir or ROOT / "checkpoints" / f"seed_{args.seed}"
             update = args.update or training.CHECKPOINTS[-1]
-            if (update == 42000 and surfaces is None and args.contact_energy == "off"
+            if (update == 42000 and surfaces is None
                     and settings.get("object_class") != "rigid_cup"):
                 seal = f"update_{update:06d}.json"
                 published = ROOT / "checkpoints" / f"seed_{args.seed}" / seal
@@ -134,8 +124,7 @@ def main():
                 queries = partial(queries, release_residual=args.release_residual or "supported",
                                   settling_table=args.settling_table, closing_table=args.closing_table,
                                   static_sag=args.static_sag)
-            replay = partial(training.replay, update=update, settings=settings, split=args.split,
-                             contact_energy=args.contact_energy, energy_weights=args.energy_weights)
+            replay = partial(training.replay, update=update, settings=settings, split=args.split)
             if args.telemetry is None:
                 replay(folder, args.output, queries, tables)
                 return
