@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pgr.mechanics.quadratic_response import QuadraticResponse
+from finray.mechanics import QuadraticResponse
 
 
 class QuadraticResponseTest(unittest.TestCase):

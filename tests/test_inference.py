@@ -8,10 +8,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from pgr.inference import prediction_record
+from finray.data.protocol import prediction_record
+from finray.checkpoint import restore
 
 
 class PredictionContractTest(unittest.TestCase):
+    def test_packaged_sphere_checkpoint_loads_without_old_package(self):
+        model, _, payload, _ = restore(ROOT / "checkpoints/sphere/seed_11", 42000, "cpu")
+        self.assertEqual(payload["resolved_config"]["seed"], 11)
+        self.assertEqual(len(model.processors), payload["resolved_config"]["rounds"])
+        self.assertEqual(len(model.decoders), 3)
+
     def test_reads_old_and_new_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)

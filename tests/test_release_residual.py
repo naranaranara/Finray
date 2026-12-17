@@ -8,26 +8,25 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from pgr.mechanics.response import finger_shapes
-from pgr.contact.sphere_equilibrium import ContactSurface as SphereSurface
-from pgr.contact.loads import supported_load
-from pgr.evaluation.metrics import full_force_metrics
-from pgr.data.sphere_priors import closing_targets
+from finray.mechanics import finger_shapes
+from finray.contact.sphere import ContactSurface as SphereSurface
+from finray.contact.equilibrium import supported_load
+from finray.evaluation import full_force_metrics
+from finray.training import checkpoint_steps
+from finray.data.protocol import SPLITS, release_config
 
 
 class ReleaseResidualTest(unittest.TestCase):
-    def test_closing_lookup_interpolates_only_supported_queries(self):
-        strokes = np.array([.001, .002])
-        direction = np.array([1., -.6])
-        bank = dict(time_s=np.arange(1,251)*.01, radius=np.full(2,.015), z0=np.zeros(2),
-                    mass=np.full(2,.001), command=np.tile(strokes[:,None,None]*direction,(1,250,1)),
-                    dz=np.tile(strokes[:,None],(1,250)))
-        commands = np.array([[.0015,-.0009],[.003,-.0018],[.0015,0.],[.0015,-.0009]], dtype="f4")
-        z = closing_targets(bank, .015, 0., .0015, commands, [1.5,1.5,1.5,3.19])
-        np.testing.assert_allclose(z[0], [.0015,1.])
-        np.testing.assert_array_equal(z[1:], 0.)
-        unseen = closing_targets(bank, .0155, 0., .0015, commands[:1], [1.5])
-        np.testing.assert_array_equal(unseen, [[0., 0.]])
+    def test_shared_training_and_inference_endpoints(self):
+        self.assertEqual(release_config(SPLITS)["settling_table"],
+                         release_config({"object_class": "rigid_cup"})["prediction"]["settling_table"])
+        for settings, expected in [(SPLITS, 42000), ({"object_class": "rigid_cup"}, 63000)]:
+            release = release_config(settings)
+            self.assertEqual(checkpoint_steps(settings)[-1], expected)
+            self.assertEqual(release["updates"], expected)
+            self.assertEqual(release["loss"], "pgr_position")
+            self.assertFalse(release["force_supervision"] or release["curvature_loss"])
+            self.assertEqual(set(release["checkpoint_sha256"]), {"11", "23", "47"})
 
     def test_zero_load_keeps_patch_and_training_derivative(self):
         sag = torch.tensor([[1., 0., 0.], [1.0005, 0., 0.]], dtype=torch.double)

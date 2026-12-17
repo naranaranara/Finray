@@ -12,14 +12,14 @@
   "quadratic_response": true,
   "equilibrium_projection": true,
   "residual_rule": "supported",
-  "settling_table": "assets/priors/sphere_settling.npz",
+  "settling_table": "configs/sphere/settling.npz",
   "closing_interpolation": false,
   "force_supervision": false,
-  "reference_commit": "8661d515e012b87bbc49e1052c5a77480e69c732",
   "settling_sha256": "f826c66a48dd5385380d3ff7192a6d3aabc2b788d561ce418af8598066a1fb9e",
   "checkpoint_sha256": {
     "11": "5926aeb131fbe0c77d015ecc2a2fb5833ab197e1281ff22db5b2c46ccdfe6b04",
     "23": "516c91dd9904057750878c7a0e7e48299eb382032873ede5e3c7ece9bfb03795",
     "47": "c42c687759aafe57b9f979dc780d28484dd9209cddc8740280159cc029ca0744"
-  }
+  },
+  "training_reference_commit": "188e5592fc0da7fad93917379472f60ff56bcc1b"
 }

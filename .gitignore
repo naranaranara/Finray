@@ -4,7 +4,7 @@ __pycache__/
 !/checkpoints/sphere/seed_*/update_042000.pt
 *.npy
 *.npz
-!/assets/priors/sphere_settling.npz
+!/configs/sphere/settling.npz
 *.h5
 *.log
 *.jsonl
@@ -15,23 +15,6 @@ __pycache__/
 /.ruff_cache/
 *.egg-info/
 
-# Old local experiment paths used by archived scripts
+# Previous local checkpoints and research scripts
 /checkpoints/seed_*/
-/checkpoints/contact_rollout
-/configs/pi_values.json
-/configs/protocol.json
-/configs/training_plan.json
-/docs/CONTACT_ROLLOUT.md
-/docs/ONE_SHOT_VALIDATION.md
-/docs/EXPERIMENT_HISTORY.md
-/docs/FINRAY_SOFA_DATA.md
-/model/
-/results/contact_rollout/
-/results/seed_11.json
-/results/seed_23.json
-/results/seed_47.json
-/src/pgr/physics
-/src/pgr/evaluation/sofa_quality.py
-/tests/test_contact_energy.py
-/tests/test_contact_rollout.py
-/tests/test_split_tail.py
+/experiments/

@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
-from pgr.evaluation.metrics import main
+from finray.evaluation import main
 
 
 if __name__ == "__main__":

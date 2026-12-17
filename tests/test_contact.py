@@ -7,8 +7,8 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pgr.contact.mesh import contact_load
-from pgr.geometry.object_surface import SurfaceMesh, build_surface
+from finray.contact.mesh import contact_load
+from finray.contact.surface import SurfaceMesh, build_surface
 
 
 class RigidContactTest(unittest.TestCase):
@@ -67,7 +67,7 @@ class RigidContactTest(unittest.TestCase):
             self.assertFalse(changed.any())
 
     def test_supported_root_and_zero_load_plateau(self):
-        from pgr.contact import equilibrium as E
+        from finray.contact import equilibrium as E
         center = torch.zeros(3, dtype=torch.float64)
         commands = torch.zeros(2,3, dtype=center.dtype)
         target = 8e-6

@@ -1,0 +1,32 @@
+{
+  "object_class": "rigid_cup",
+  "dataset_protocol": "FINRAY_DATA/manifest.json",
+  "train_conditions": 40,
+  "validation_conditions": 6,
+  "seeds": [
+    11,
+    23,
+    47
+  ],
+  "updates": 63000,
+  "training_geometry": "cup_mesh",
+  "loss": "pgr_position",
+  "curvature_loss": false,
+  "force_supervision": false,
+  "projection_training": true,
+  "quadratic_response": true,
+  "prediction": {
+    "contact_geometry": "cup_point",
+    "residual_rule": "supported",
+    "settling_table": "configs/sphere/settling.npz",
+    "closing_interpolation": false,
+    "balance_z": true,
+    "projection": "full_or_lateral_yaw_support"
+  },
+  "checkpoint_sha256": {
+    "11": "c7ff70e0b643175372db39808aa4f400e6bad24ec9a016446fe6b59c613ceec2",
+    "23": "ce2d7def3a4a7291e9a9223312eb6ae1096149768f0d8b3548b0fdaf189e043e",
+    "47": "217b26b29cb50d2eeee2aeb0894d163242ab613525ec1b0f70d9e6beb1899d8f"
+  },
+  "weights": "external"
+}

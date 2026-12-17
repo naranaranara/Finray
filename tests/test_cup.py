@@ -9,8 +9,8 @@ from scipy.spatial import cKDTree
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pgr.contact.cup import Patch, candidates, merge_rows, object_forces, solve_normal
-from pgr.inference.replay import _predict_cup
+from finray.contact.cup import Patch, candidates, merge_rows, object_forces, solve_normal
+from finray.inference import _predict_cup
 
 
 def patch(z, force):

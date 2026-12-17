@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from pgr.contact.projection import project_loads, sphere_projection
+from finray.contact.projection import project_loads, sphere_projection
 
 
 class ProjectionTest(unittest.TestCase):
