@@ -1,14 +1,13 @@
-"""Score a final checkpoint's eight validation trajectories against SOFA."""
+"""Score sealed Fin Ray predictions against the matching SOFA trajectories."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
 import hashlib
 from pathlib import Path
-import torch
 import numpy as np
 from pgr.data.protocol import SPHERE_CONFIG, DATA, grasp_criteria, load_protocol
 from pgr.inference import prediction_record
-from pgr.geometry.object_surface import build_surface, mesh_spec
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 NS = 7104
@@ -24,6 +23,8 @@ CASES = read(SPHERE_CONFIG / "protocol.json")["validation_ids"]
 
 class Trajectories:
     def __init__(self, cid, folder, device="cpu"):
+        import torch
+        from pgr.geometry.object_surface import build_surface, mesh_spec
         meta = read(prediction_record(folder))
         data = DATA / "cases" / cid
         self.controls = np.load(data / "controls.npy", mmap_mode="r")
@@ -62,12 +63,14 @@ class Trajectories:
         assert np.isfinite(self.predicted).all() and np.isfinite(self.relative_rotations).all()
 
     def face_gaps(self, frame, cutoff, required=None):
+        import torch
         x,center,rotation = frame
         tensor = lambda a: torch.as_tensor(np.ascontiguousarray(a), device=self.device)
         keep = None if required is None else tensor(required)
         return self.mesh.triangle_gaps(tensor(x[self.faces]),tensor(rotation),tensor(center),cutoff,keep).cpu().numpy()
 
     def node_gaps(self, frame):
+        import torch
         x,center,rotation = frame
         nodes = x[~self.sphere]
         tensor = lambda a: torch.as_tensor(np.ascontiguousarray(a), device=self.device)
@@ -108,7 +111,7 @@ def task(rows,ref,step):
         final_speed_mm_s=1000*tail_speed,first_lift_frame=lift_frames[0] if lift_frames else None,
         above_at_lift_start=next(r["floor_m"]>LIFT for r in rows if r["frame"]==250))
 
-def sofa_hold(cid, frames=HOLD):
+def sofa_contacts(cid, frames):
     import h5py
     record = read(DATA / "cases" / cid / "case.json")
     dt = record["dt_s"]
@@ -116,18 +119,21 @@ def sofa_hold(cid, frames=HOLD):
     stride = round(dt / native_dt)
     if stride < 1 or not np.isclose(stride * native_dt, dt, atol=1e-12, rtol=0):
         raise ValueError(f"Contact times do not align with prepared frames for {cid}")
-    out = {}
     with h5py.File(DATA / "source_contacts" / f"{cid}.h5", "r") as h:
         for f in frames:
             native = f * stride
             g = h["frames"][f"{native:06d}"]
             assert g.attrs["solver_step_index"] == native
-            out[f] = np.array([g["forces"][f"{s}_sphere/force_on_sphere_world_N"][:].sum(0) for s in SIDES])
-    return out
+            yield f, [g["forces"][f"{side}_sphere"] for side in SIDES]
+
+
+def sofa_hold(cid, frames=HOLD):
+    return {f: np.array([side["force_on_sphere_world_N"][:].sum(0) for side in pair])
+            for f, pair in sofa_contacts(cid, frames)}
 
 
 def full_force_metrics(predicted, truth):
-    """Input arrays contain world-frame loads on the sphere, in newtons."""
+    """Input arrays contain world-frame loads on the object, in newtons."""
     err = np.linalg.norm(predicted - truth, axis=-1) * 1000
     mag = np.linalg.norm(predicted, axis=-1) * 1000
     actual = np.linalg.norm(truth, axis=-1) * 1000
@@ -271,6 +277,45 @@ def score_root(root, digest, ids=CASES, extra=None):
                 outcomes=nodes["outcomes"], near_contact_node_error_mm=extra["near_contact_node_error_mm"],
                 all_finger_node_error_mm=extra["all_node_error_mm"], near_face_gap_mae_um=extra["near_face_gap_mae_um"],
                 groups=groups)
+def score_cup(root, digest, ids):
+    """Pool surface distances by node and grip errors by loaded finger-frame."""
+    predicted, actual = [], []
+    total = np.zeros(4)
+    for cid in ids:
+        folder = root / cid
+        record = read(prediction_record(folder))
+        if (record["case"] != cid or record["checkpoint_sha256"] != digest
+                or record.get("contact_geometry") != "cup_point" or record["count"] != 650):
+            raise ValueError(f"Expected a matching point-contact prediction for {cid}")
+        case = DATA / "cases" / cid
+        x = np.load(folder / "positions.npy", mmap_mode="r")
+        force = np.load(folder / "force_on_sphere_N.npy")
+        with np.load(case / "geometry.npz") as g:
+            indices = [np.flatnonzero(g["body_id"] == j) for j in range(2)]
+            surface = [g[f"{side}_surface_indices"] for side in SIDES]
+        truth = [np.load(case / f"{side}_position_m.npy", mmap_mode="r") for side in SIDES]
+        if force.shape != (650, 2, 3) or len(x) != 650 or not np.isfinite(force).all():
+            raise ValueError(f"Invalid prediction arrays for {cid}")
+        target = np.empty_like(force)
+        for t, pair in sofa_contacts(cid, range(1, 651)):
+            for j, contact in enumerate(pair):
+                target[t-1, j] = contact["force_on_sphere_world_N"][:].sum(0)
+                points = contact["opponent_point_m"][:]
+                nodes = truth[j][t, surface[j]]
+                dist = np.linalg.norm(x[t-1, indices[j]] - nodes, axis=1) * 1e6
+                total[:2] += dist.sum(), len(dist)
+                if len(points):
+                    near = cKDTree(points).query(nodes)[0] <= .003
+                    total[2:] += dist[near].sum(), near.sum()
+        predicted.append(force)
+        actual.append(target)
+    pred, ref = np.stack(predicted), np.stack(actual)
+    hold = range_stats(pred[:, 450:].reshape(-1, 3), ref[:, 450:].reshape(-1, 3))
+    return dict(hold=hold, full_trajectory=full_force_metrics(pred, ref),
+                surface_error_um=total[0]/total[1],
+                near_contact_error_um=total[2]/total[3] if total[3] else None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("predictions", type=Path)
@@ -305,6 +350,9 @@ def main():
                 or Path(saved["predictions"]) != args.predictions.resolve()):
             raise ValueError("Precomputed extras belong to a different replay")
         extra = saved["extras"]
-    metrics = score_root(args.predictions, digest, ids, extra)
+    if extra is None and read(prediction_record(args.predictions / ids[0])).get("contact_geometry") == "cup_point":
+        metrics = score_cup(args.predictions, digest, ids)
+    else:
+        metrics = score_root(args.predictions, digest, ids, extra)
     with args.output.open("x", encoding="utf8") as stream:
         json.dump(dict(checkpoint_sha256=digest, trained=metrics), stream, indent=2, allow_nan=False)

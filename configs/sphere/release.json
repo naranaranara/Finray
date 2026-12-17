@@ -1,5 +1,7 @@
 {
   "method": "G_equilibrium_quadratic_full",
+  "loss": "pgr_position",
+  "curvature_loss": false,
   "geometry": "analytic_sphere",
   "updates": 42000,
   "seeds": [

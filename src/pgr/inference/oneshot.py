@@ -6,7 +6,7 @@ import numpy as np
 import torch
 
 from pgr.contact import equilibrium as E
-from pgr.contact.loads import r2_loads
+from pgr.contact.loads import r2_loads, supported_load
 from pgr.contact.mesh import MeshFinger
 from pgr.contact.projection import project_loads
 from pgr.inference.pose import _apply_sphere_residual, _sphere_residual_prior
@@ -50,6 +50,8 @@ class FullQueries(MatchedQueries):
         self.surfaces = [t["surface"] for t in tables]
         self.curvatures = [t["quadratic"] for t in tables]
         self.sag_fraction = None
+        self.settling_shapes = None
+        self.cup_supported = False
 
     def set_sag_profile(self, profile):
         time = np.asarray(profile["time_s"], dtype=float)
@@ -64,6 +66,16 @@ class FullQueries(MatchedQueries):
                               for f, offset in zip(self.fingers, self.finger_offsets)]
 
     def surfaces_at(self, index):
+        if self.settling_shapes is not None and self.durations[index] <= 1.000001:
+            t = self.durations[index]
+            frame = round(t * 100)
+            if abs(t - frame * .01) > 1e-6:
+                raise ValueError("Settling table requires the 10 ms reference schedule")
+            surfaces = [copy(surface) for surface in self.surfaces]
+            for surface, history in zip(surfaces, self.settling_shapes):
+                surface.sag = history[frame]
+                surface.cached = None
+            return surfaces
         if self.sag_fraction is None or self.sag_fraction[index] == 1.:
             return self.surfaces
         surfaces = []
@@ -120,7 +132,11 @@ class FullQueries(MatchedQueries):
         if status in ("balanced", "boundary"):
             sphere = sphere + E.z_shift(shift).to(sphere)
         self.last_status, self.last_shift = status, shift.detach()
-        raw = geo + residual
+        if self.cup_supported:
+            self.last_residual = residual.detach()
+            raw = supported_load(geo, residual)
+        else:
+            raw = geo + residual
         self.last_raw_forces = raw.detach()
         loads, state = raw, "off"
         # Comparison arm: train with the Z balance only and project at inference.

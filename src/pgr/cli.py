@@ -11,7 +11,7 @@ from pgr.data.sofa import file_hash
 from pgr.inference.queries import make_queries
 
 
-def load_tables(device, surface_dir, quadratic_dir, manifest_path=None):
+def load_tables(device, surface_dir, quadratic_dir, manifest_path=None, *, point_contact=False):
     manifest = read(manifest_path or CONFIG_DIR / "tables_manifest.json")
     tables = []
     for side, entry in manifest.items():
@@ -21,9 +21,12 @@ def load_tables(device, surface_dir, quadratic_dir, manifest_path=None):
             if file_hash(path) != digest:
                 raise ValueError(f"Unexpected mechanics table: {path}")
         with np.load(surface) as data:
-            tables.append(dict(G=torch.as_tensor(data["G"], device=device),
-                               x_sag=torch.as_tensor(data["x_sag_surface"], device=device, dtype=torch.float32),
+            matrix, sag = data["G"], data["x_sag_surface"]
+            tables.append(dict(G=torch.as_tensor(matrix, device=device),
+                               x_sag=torch.as_tensor(sag, device=device, dtype=torch.float32),
                                obs_local=torch.as_tensor(data["obs_local"], device=device)))
+            if point_contact:
+                tables[-1].update(point_G=matrix, point_sag=sag)
     return tables
 
 

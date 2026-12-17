@@ -13,6 +13,12 @@ python predict.py --seed 11 --dataset-protocol $manifest --checkpoint-dir traini
 python evaluate.py predictions/cup_seed11/validation/update_042000 --dataset-protocol $manifest --checkpoint training/cup_seed11/update_042000.pt --output predictions/cup_seed11/scores.json
 ```
 
+The defaults reproduce the 42k cup comparison. To use an existing run, replace the training directory in both commands and skip training. For a longer run, pass the desired checkpoint schedule to training and the corresponding `--update` to prediction. The three 42k reference SHA-256 values are in [training.json](../configs/cup/training.json).
+
+Cup prediction uses `--cup-decoder point` by default. The original mesh-only path remains available with `--cup-decoder mesh`. Use the mesh option for custom surfaces and linear ablations. Cup point replay also needs the prepared `base_command_xyz_m.npy`, `source_metadata/reference.npz` and `source_metadata/common_config.json` for each case. Contact records are used only by the evaluator.
+
+For point replay, the default evaluator reports the mean Euclidean force error over all finger-frames, absolute and relative closing-force errors on loaded fingers in frames 451–650, and mean surface distances over all finger nodes and those within 3 mm of recorded contact points. A loaded finger has force magnitude above 0.001 mN. Relative grip error excludes zero reference closing force. In the shared output schema `force_on_sphere_N.npy` denotes the two forces on the cup. The optional mesh-gap extras use the separate mesh scoring convention.
+
 ## Published sphere inputs
 
 | Input | Expected location and contents |

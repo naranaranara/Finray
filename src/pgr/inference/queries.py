@@ -68,7 +68,7 @@ class MatchedQueries(DirectQueries):
 
 def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=None, phase="check", object_surfaces=None,
                  tables_manifest=None, project_in_training=True, quadratic=True, release_residual=None,
-                 settling_table=None, closing_table=None, static_sag=False):
+                 settling_table=None, closing_table=None, static_sag=False, cup_supported=False):
     from pgr.inference.oneshot import FullQueries
 
     manifest = read(tables_manifest or CONFIG_DIR / "tables_manifest.json")
@@ -86,11 +86,13 @@ def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=No
         table["quadratic"] = (QuadraticResponse(quadratic_dir / f"{side}.npz", manifest[side]["sha256"], table["G"])
                               if quadratic else torch.zeros_like)
     pi = pi_table()
-    if (settling_table or closing_table) and release_residual is None:
+    if cup_supported and (release_residual is not None or closing_table or static_sag):
+        raise ValueError("Cup replay requires mesh contact, settling and no closing interpolation")
+    if (settling_table or closing_table) and release_residual is None and not cup_supported:
         raise ValueError("Sphere lookup tables require released one-shot inference")
     if static_sag and settling_table:
         raise ValueError("Choose either static sag or a settling table")
-    default_settling = release_residual == "supported" and not static_sag and settling_table is None
+    default_settling = (release_residual == "supported" or cup_supported) and not static_sag and settling_table is None
     if default_settling:
         release = read(SPHERE_CONFIG / "release.json")
         settling_table = ROOT / release["settling_table"]
@@ -110,23 +112,29 @@ def make_queries(cases, norm, tables, quadratic_dir, row_layout=False, writer=No
         mesh, row, spec = case_surface(cid, case, object_surfaces, cache, pi)
         if release_residual is not None and spec["kind"] != "sphere_mesh":
             raise ValueError(f"Released sphere contact requires a sphere for {cid}")
-        queries[cid] = query_cls(case, row, norm, tables, mesh)
+        q = query_cls(case, row, norm, tables, mesh)
+        queries[cid] = q
         if release_residual is not None:
-            queries[cid].release_residual = release_residual
-        q = queries[cid]
+            q.release_residual = release_residual
+        if cup_supported:
+            if spec["kind"] != "cup":
+                raise ValueError(f"Expected a cup for {cid}")
+            q.cup_supported = True
         if prior_hashes:
             q.prior_hashes = prior_hashes
         if settling_table:
-            for f, h in zip(q.fingers, settling):
-                if not torch.allclose(h[0], q.problem.X[f["obs"]], rtol=0, atol=1e-7):
+            for j, (f, h) in enumerate(zip(q.fingers, settling)):
+                reference = q.problem.X[f["obs"]]
+                if cup_supported:
+                    reference = reference - q.finger_offsets[j]
+                if not torch.allclose(h[0], reference, rtol=0, atol=1e-7):
                     raise ValueError("Settling table and initial finger mesh differ")
             q.settling_shapes = settling
         if closing_table:
             q.closing_targets = closing_targets(closing, q.radii[0], float(q.rest_com[2]),
                                                 float(q.raw[0,19]), q.raw[:,[11,14]].cpu().numpy(), q.durations)
-        queries[cid].surface_spec = spec
-        queries[cid].pi_row = row
-    for cid, q in queries.items():
+        q.surface_spec = spec
+        q.pi_row = row
         q.case_id, q.row_layout, q.writer, q.phase = cid, row_layout, writer, phase
         q.project_in_training = project_in_training
     return queries

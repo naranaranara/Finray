@@ -11,17 +11,21 @@ __pycache__/
 /data/
 /predictions/
 /training/
+/.pytest_cache/
+/.ruff_cache/
 *.egg-info/
 
-# Local copies of archived comparison runs
+# Old local experiment paths used by archived scripts
+/checkpoints/seed_*/
 /checkpoints/contact_rollout
+/configs/pi_values.json
+/configs/protocol.json
+/configs/training_plan.json
 /docs/CONTACT_ROLLOUT.md
 /docs/ONE_SHOT_VALIDATION.md
-/model/contact_energy.py
-/model/contact_rollout
-/model/replay_contact_gnn.py
-/model/train_contact_gnn.py
-/model/task_references.json
+/docs/EXPERIMENT_HISTORY.md
+/docs/FINRAY_SOFA_DATA.md
+/model/
 /results/contact_rollout/
 /results/seed_11.json
 /results/seed_23.json
@@ -31,6 +35,3 @@ __pycache__/
 /tests/test_contact_energy.py
 /tests/test_contact_rollout.py
 /tests/test_split_tail.py
-
-# Local pre-migration runs load their original layout.
-/model/

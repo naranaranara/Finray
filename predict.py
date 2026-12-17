@@ -14,8 +14,10 @@ from pgr.inference.replay import replay as replay_checkpoint
 
 def main():
     parser = input_parser(__doc__)
-    parser.add_argument("--checkpoint-dir", type=Path, help="Defaults to the released weights for this seed")
-    parser.add_argument("--update", type=int, help="Replay this checkpoint (defaults to the last scheduled update)")
+    parser.add_argument("--checkpoint-dir", type=Path, help="Required for cups. Defaults to the released sphere weights.")
+    parser.add_argument("--update", type=int, help="Checkpoint update (default 42000)")
+    parser.add_argument("--cup-decoder", choices=("point", "mesh"),
+                        help="Cup contact at inference. Use point (default) or the original mesh-only baseline.")
     parser.add_argument("--release-residual", choices=("supported", "legacy"),
                         help="Published one-shot sphere replay: suppress residuals at zero R2 load (default), or use the original additive output")
     settling = parser.add_mutually_exclusive_group()
@@ -31,7 +33,10 @@ def main():
     settings, queries, tables = inputs(args, parser)
     if args.split == "test":
         settings = dict(settings, test_ids=read(DATA / "manifest.json")["split"]["test"])
-    if settings.get("object_class") == "rigid_cup" and not args.checkpoint_dir:
+    cup = settings.get("object_class") == "rigid_cup"
+    if args.cup_decoder and not cup:
+        parser.error("--cup-decoder requires a cup dataset protocol")
+    if cup and not args.checkpoint_dir:
         parser.error("Cup replay requires --checkpoint-dir from the trained cup run")
     release_options = args.release_residual or args.settling_table or args.static_sag or args.closing_table
     release = read(SPHERE_CONFIG / "release.json")
@@ -40,8 +45,7 @@ def main():
             parser.error("--output must be a new directory for each replay")
         folder = args.checkpoint_dir or ROOT / "checkpoints" / "sphere" / f"seed_{args.seed}"
         update = args.update or release["updates"]
-        if (update == release["updates"] and args.object_surfaces is None
-                and settings.get("object_class") != "rigid_cup"):
+        if update == release["updates"] and args.object_surfaces is None and not cup:
             seal = f"update_{update:06d}.json"
             published = ROOT / "checkpoints" / "sphere" / f"seed_{args.seed}" / seal
             is_release = read(folder / seal)["checkpoint_sha256"] == read(published)["checkpoint_sha256"]
@@ -53,7 +57,13 @@ def main():
             queries = partial(queries, release_residual=args.release_residual or release["residual_rule"],
                               settling_table=args.settling_table, closing_table=args.closing_table,
                               static_sag=args.static_sag)
-        replay = partial(replay_checkpoint, update=update, settings=settings, split=args.split)
+        elif cup and args.cup_decoder != "mesh":
+            if args.object_surfaces or args.quadratic != "on":
+                parser.error("Select --cup-decoder mesh for custom surfaces or the linear ablation")
+            tables = partial(tables, point_contact=True)
+            queries = partial(queries, cup_supported=True)
+        replay = partial(replay_checkpoint, update=update, settings=settings, split=args.split,
+                         expected_seed=args.seed)
         if args.telemetry is None:
             replay(folder, args.output, queries, tables)
             return

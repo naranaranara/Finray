@@ -3,11 +3,26 @@
   "dataset_protocol": "FINRAY_DATA/manifest.json",
   "train_conditions": 40,
   "validation_conditions": 6,
-  "seed": 11,
+  "seeds": [11, 23, 47],
   "updates": 42000,
   "training_geometry": "cup_mesh",
-  "loss": "PGR shape supervision",
+  "loss": "pgr_position",
+  "curvature_loss": false,
   "force_supervision": false,
-  "validation": "Paired inference at identical weights, additive/static vs supported/first-second settling; closing interpolation off.",
-  "status": "experiment specification; no released cup weights"
+  "projection_training": true,
+  "quadratic_response": true,
+  "prediction": {
+    "contact_geometry": "cup_point",
+    "residual_rule": "supported",
+    "settling_table": "assets/priors/sphere_settling.npz",
+    "closing_interpolation": false,
+    "balance_z": true,
+    "projection": "full_or_lateral_yaw_support"
+  },
+  "validation_checkpoint_sha256": {
+    "11": "ce3ef597b0d29a99724c3b8d10e7e497e3d40bc96855db9513a994bdbe771028",
+    "23": "53094be14dfc9744c99ce9f88176af35273765f2dd2b33730ce15c6f8a32dda6",
+    "47": "13a3824e63897d87688c2af69576df6c935a5ce1c04f593fc906c034f0e2b8bc"
+  },
+  "status": "PGR only. Cup weights are external. The 42k comparison uses validation only."
 }

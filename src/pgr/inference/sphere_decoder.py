@@ -1,5 +1,4 @@
 """One-shot inference for the released analytic-sphere checkpoints."""
-from copy import copy
 import torch
 
 from pgr.contact.loads import FORCE_SCALE, supported_load
@@ -15,7 +14,6 @@ class ReleasedQueries(FullQueries):
         super().__init__(case, row, norm, tables, mesh)
         self.initial_height = self.initial.q[self.sphere, 0].mean()
         self.radii = self.raw[:, 18].tolist()
-        self.settling_shapes = None
         self.closing_targets = None
 
     @torch.no_grad()
@@ -28,16 +26,7 @@ class ReleasedQueries(FullQueries):
                 center = sphere.mean(0)
         commands = self.raw[index, 9:15].reshape(2, 3).to(center)
         radius = self.radii[index]
-        surfaces = self.surfaces
-        time = self.durations[index]
-        if self.settling_shapes is not None and time <= 1.000001:
-            frame = round(time*100)
-            if abs(time-frame*.01) > 1e-6:
-                raise ValueError("Settling table requires the 10 ms reference schedule")
-            surfaces = [copy(s) for s in self.surfaces]
-            for s, history in zip(surfaces, self.settling_shapes):
-                s.sag = history[frame]
-                s.cached = None
+        surfaces = self.surfaces_at(index)
         eligible = bool(center[0] - self.initial_height > sphere_r2.LIFT) and all(
             ((s.sag - (center - c)).norm(dim=1) < radius + sphere_r2.PATCH).any()
             for s, c in zip(surfaces, commands))

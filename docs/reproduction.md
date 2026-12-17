@@ -1,4 +1,8 @@
-# Reproduce sphere predictions and scores
+# Reproduce Fin Ray predictions and scores
+
+For the cup, use the [prepared cup workflow](dataset.md#prepared-rigid-cup-dataset). Run `python -m unittest discover -s tests -v` from the repository root for the synthetic mechanics, replay and release checks.
+
+## Sphere
 
 The released weights were trained with the [original analytic-sphere training code](https://github.com/naranaranara/Finray/tree/188e5592fc0da7fad93917379472f60ff56bcc1b). The training command below runs the mesh decoder.
 

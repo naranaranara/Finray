@@ -178,6 +178,7 @@ def train(seed, dest, source, query_factory, load_tables, start=0, settings=None
         case.references.host = None
     loss_cache = {}
     setup = dict(arm=arm, seed=seed, input_audit=audit, splits=settings,
+                 supervision="pgr_position", force_supervision=False, curvature_loss=False,
                  object_surfaces={cid:q.surface_spec for cid,q in queries.items()},
                  pi={cid:q.pi_row for cid,q in queries.items()},
                  cache=dict(device_resident=True, representation="prepared_pgr_supervision", queries=len(plan)),
